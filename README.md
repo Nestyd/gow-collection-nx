@@ -40,3 +40,10 @@ hilo principal.
 Instalación, opciones y controles: la documentación del port original ([README.es.md](README.es.md)).
 
 Este repositorio **no contiene el juego, sus datos ni binarios**. Necesitas tu propia copia.
+
+## Aviso legal
+
+Proyecto no oficial, sin relación con Sony, Santa Monica Studio ni los autores de vitaRT. *God of War* es marca de
+sus propietarios. Aquí no se distribuye ni se enlaza el juego, sus datos, claves ni ejecutables compilados (un NRO
+contiene código recompilado del juego: no lo compartas). Hace falta una copia propia; descifrarla puede estar
+restringido según tu país.
