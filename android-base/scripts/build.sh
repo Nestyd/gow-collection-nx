@@ -76,7 +76,7 @@ echo "== ligando $GAME.elf"
     -Wl,--wrap=fsFsOpenFile,--wrap=fsFsOpenDirectory,--wrap=fsFsCreateFile,--wrap=fsFsCreateDirectory,--wrap=fsFsGetEntryType -Wl,-u,vk_icdGetInstanceProcAddr ${DEKO3D_LIB:--ldeko3d} -lnx -lm
 
 echo "== $GAME.nro"
-"$DKP/tools/bin/nacptool" --create "$TITLE (4C)" "build propio" "$VERSION" "$ROOT/build/$GAME.nacp"
+"$DKP/tools/bin/nacptool" --create "$TITLE" "build propio" "$VERSION" "$ROOT/build/$GAME.nacp"
 ICON=""; [ -f "$ROOT/res/icon_$GAME.jpg" ] && ICON="--icon=$ROOT/res/icon_$GAME.jpg"
 "$DKP/tools/bin/elf2nro" "$ROOT/build/$GAME.elf" "$ROOT/build/$GAME.nro" --nacp="$ROOT/build/$GAME.nacp" $ICON
 ls -la "$ROOT/build/$GAME.nro"

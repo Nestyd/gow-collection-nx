@@ -1,0 +1,5 @@
+{"modules": [
+ {"name": "gow1", "elf": "elf/gow1.elf", "base": "0x81000000"},
+ {"name": "libc", "elf": "elf/libc.elf", "base": "0x82000000"},
+ {"name": "libfios2", "elf": "elf/libfios2.elf", "base": "0x82100000"}
+], "hle_var_base": "0x80F00000"}

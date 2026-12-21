@@ -1,0 +1,6 @@
+# El build corre en Linux: finales LF aunque el clon sea en Windows
+*.sh text eol=lf
+*.patch text eol=lf
+android-base/** text eol=lf
+platform/** text eol=lf
+tools/**/*.py text eol=lf

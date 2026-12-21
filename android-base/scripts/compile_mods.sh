@@ -19,7 +19,7 @@ for m in "$@"; do
   cp "$ARM/arc_runtime.c" "$ARM/arc_dll.c" "$GEN/$m/"
   rm -rf "${OBJ:?}/$m"; mkdir -p "$OBJ/$m"; [ -n "${PROFILE:-}" ] && cp "$PROFILE/$m"/*.gcda "$OBJ/$m/"
   t0=$(date +%s)
-  ls "$GEN/$m"/*.c | xargs -P "$JOBS" -I{} sh -c "$B/aarch64-none-elf-gcc $FL -c {} -o $OBJ/$m/\$(basename {} .c).o 2> $OBJ/$m/\$(basename {} .c).err || echo FALHOU {}"
+  ls "$GEN/$m"/*.c | xargs -P "$JOBS" -I{} sh -c "$B/aarch64-none-elf-gcc $FL -c {} -o $OBJ/$m/\$(basename {} .c).o 2> $OBJ/$m/\$(basename {} .c).err || { echo FALHOU {}; exit 1; }" || { cat "$OBJ/$m"/*.err | head -30; echo "falha ao compilar $m"; exit 1; }
   "$B/aarch64-none-elf-gcc" $FL -r -nostdlib -flinker-output=nolto-rel -flto=8 -o "$MOD/$m.r.o" "$OBJ/$m"/*.o
   "$B/aarch64-none-elf-objcopy" -G ${m}_arc_bind -G ${m}_arc_get_table -G ${m}_arc_get_segments -G ${m}_arc_get_module \
     --redefine-sym arc_bind=${m}_arc_bind --redefine-sym arc_get_table=${m}_arc_get_table \

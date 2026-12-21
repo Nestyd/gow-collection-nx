@@ -1,0 +1,27 @@
+# Nada derivado del juego ni de tus claves entra en git
+out/
+build/
+gen/
+*.nro
+*.elf
+*.nacp
+*.map
+*.o
+*.gcda
+*.self
+*.suprx
+*.psarc
+*.pak
+*.bk2
+*.mp4
+*.gxp
+*.spv
+*.dksh
+*.zip
+*.pkg
+*.rif
+*.zrif
+*.log
+work.bin
+keys.json
+link.json

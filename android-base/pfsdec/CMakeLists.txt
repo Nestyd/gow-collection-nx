@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.18)
+project(pfsdec CXX C)
+add_subdirectory(${PSVPFSTOOLS} psvpfstools)
+add_executable(pfsdec main.cpp)
+target_link_libraries(pfsdec PRIVATE psvpfsparser)
+target_compile_features(pfsdec PRIVATE cxx_std_17)
