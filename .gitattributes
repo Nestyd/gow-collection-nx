@@ -4,3 +4,4 @@
 android-base/** text eol=lf
 platform/** text eol=lf
 tools/**/*.py text eol=lf
+.gitattributes text eol=lf
