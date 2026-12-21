@@ -15,6 +15,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -66,10 +67,18 @@ static void instalar_saidas() {
 void init() {
     instalar_saidas();
     // NVK (Mesa): sem cache de shaders em disco (pediria usuário/HOME) e sem cache de pipelines do Mesa.
+#ifdef GOW_PGO_GEN
+    setenv("GCOV_PREFIX", "sdmc:/switch/gow-nx/pgo", 1); // perfiles: pgo/obj_gow1 y pgo/modobj/<modulo>
+    setenv("GCOV_PREFIX_STRIP", "3", 1);                 // quita /w/port-pgo/build
+#endif
+    setenv("VITART_NX_PROF", "0", 1); // sem amostrador (pausava main/Render a cada 4 ms)
     setenv("MESA_SHADER_CACHE_DISABLE", "true", 1);
     setenv("MESA_GLSL_CACHE_DISABLE", "true", 1);
     // O NVK só expõe GPUs Maxwell (o Tegra X1 é GM20B) com esta variável; sem ela vkEnumeratePhysicalDevices dá 0.
     setenv("NVK_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1);
+#ifdef GOW_NO_NVK
+    setenv("VITART_RENDERER", "deko3d", 1); // build sem NVK: so deko3d
+#endif
     // Teste A/B sem recompilar: nvk_debug.txt na pasta do jogo vira NVK_DEBUG (ex.: "no_zcull,no_compression").
     if (std::FILE *f = std::fopen((g_root + "/nvk_debug.txt").c_str(), "r")) {
         char buf[128] = {};
@@ -256,15 +265,16 @@ struct ThreadStart {
 };
 std::atomic<unsigned> g_next_core{0};
 // Threads conhecidas, para o vigia poder pausar cada uma e ver onde está (nxp::dump_threads).
-struct KnownThread { Handle h; std::string name; };
+struct KnownThread { Handle h; std::string name; s32 base_prio; };
 std::mutex g_known_mutex;
 std::vector<KnownThread> g_known;
-void register_current(const std::string &name) {
+void register_current(const std::string &name, s32 base_prio = -1) {
     const std::lock_guard<std::mutex> lock(g_known_mutex);
     const Handle h = threadGetCurHandle();
+    if (base_prio < 0) { base_prio = 0x2C; svcGetThreadPriority(&base_prio, h); }
     for (KnownThread &k : g_known)
-        if (k.h == h) return void(k.name = name); // thread reaproveitada: só troca o nome
-    g_known.push_back({h, name});
+        if (k.h == h) { k.name = name; k.base_prio = base_prio; return; } // thread reaproveitada: troca nome e prioridade base
+    g_known.push_back({h, name, base_prio});
 }
 // Threads que terminaram a tarefa e esperam outra. No libnx uma thread destacada que termina não devolve a pilha
 // nem o objeto da thread: cada tarefa curta (busca do HBINK a cada vídeo, carga de som, material PBR) gastava 4 MiB
@@ -291,7 +301,7 @@ void *thread_entry(void *arg) {
     Parked slot;
     for (;;) {
         apply_thread_profile(me, name, base_prio);
-        register_current(name);
+        register_current(name, base_prio);
         fn();
         fn = nullptr;
         std::unique_lock<std::mutex> l(g_pool_mutex);
@@ -300,6 +310,35 @@ void *thread_entry(void *arg) {
         slot.has = false;
         fn = std::move(slot.fn), name = std::move(slot.name);
     }
+}
+// Ajuste de hilos sin recompilar (codigo nuestro): data/tuning.txt, una linea por hilo: "nombre=nucleo[,prioridad]"
+// p.ej. "Particle Thread=1" o "audio_out_thread=1,0x28". Sin archivo, o hilo sin linea: el reparto original del port.
+struct Tune { int core; int prio; };
+static std::mutex g_live_mutex;
+static std::map<std::string, Tune> g_live;
+static bool g_ignore_file = false;
+static std::string g_tune_state = "archivo";
+static const std::map<std::string, Tune> &tuning() {
+    static std::map<std::string, Tune> m;
+    static bool loaded = false;
+    if (loaded) return m;
+    loaded = true;
+    if (std::FILE *f = std::fopen((nxp::root_dir() + "/data/tuning.txt").c_str(), "r")) {
+        char line[160];
+        while (std::fgets(line, sizeof line, f)) {
+            if (line[0] == '#') continue;
+            for (char *c = line; *c; c++) if (*c == '\r' || *c == '\n') *c = 0;
+            char *eq = std::strchr(line, '=');
+            if (!eq) continue;
+            *eq = 0;
+            Tune tn{(int)std::strtol(eq + 1, nullptr, 0), -1};
+            if (char *comma = std::strchr(eq + 1, ',')) tn.prio = (int)std::strtol(comma + 1, nullptr, 0);
+            if (tn.core >= 0 && tn.core <= 3) m[line] = tn;
+        }
+        std::fclose(f);
+        for (const auto &kv : m) vt::logf("tuning: %s -> nucleo %d prioridad %d", kv.first.c_str(), kv.second.core, kv.second.prio);
+    }
+    return m;
 }
 void apply_thread_profile(Handle me, const std::string &name, s32 base_prio) {
     // O libnx cria toda thread no núcleo padrão, e o Horizon não reveza threads de mesma prioridade: uma que não
@@ -320,6 +359,19 @@ void apply_thread_profile(Handle me, const std::string &name, s32 base_prio) {
     else if (name == "audio" || name == "audio_out_thread" || name == "SndStreamThread")
         svcSetThreadCoreMask(me, 2, 0x7), prio = 0x28;
     else svcSetThreadCoreMask(me, 2, 0x7);
+    {
+        const std::lock_guard<std::mutex> lk(g_live_mutex);
+        const auto &tm = tuning();
+        auto it = g_live.find(name);
+        const bool in_live = it != g_live.end();
+        if (!in_live && !g_ignore_file) it = const_cast<std::map<std::string, Tune> &>(tm).find(name);
+        if ((in_live || !g_ignore_file) && it != (in_live ? g_live.end() : const_cast<std::map<std::string, Tune> &>(tm).end())) {
+            const Result rcm = svcSetThreadCoreMask(me, it->second.core, 1u << it->second.core); // nucleo 3: so com forwarder de 4 nucleos
+            if (R_FAILED(rcm)) vt::logf("tuning: %s -> nucleo %d recusado (rc 0x%x)", name.c_str(), it->second.core, (unsigned)rcm);
+            else vt::logf("tuning: %s -> nucleo %d aceito", name.c_str(), it->second.core);
+            if (it->second.prio >= 0) prio = it->second.prio;
+        }
+    }
     svcSetThreadPriority(me, prio);
 }
 } // namespace
@@ -451,6 +503,55 @@ void prof_start() {
     }, "perfil");
 }
 // Pausa cada thread conhecida e registra PC, LR e a cadeia de quadros (fp) como offsets de main (achar no gow1.map).
+#ifdef GOW_PGO_GEN
+extern "C" void __gcov_dump(void);
+extern "C" void __gcov_reset(void);
+#endif
+bool live_tune(const char *cmd) {
+#ifdef GOW_PGO_GEN
+    if (std::strncmp(cmd, "gcov", 4) == 0) { // grava o perfil acumulado no SD
+        vt::logf("pgo: gravando perfil"); __gcov_dump(); __gcov_reset(); vt::logf("pgo: perfil gravado");
+        { const std::lock_guard<std::mutex> lk(g_live_mutex); g_tune_state = "gcov ok"; }
+        return true;
+    }
+#endif
+    // "set nombre=nucleo[,prio]" | "clear" (vuelve al reparto original del port, ignorando tuning.txt) | "file" (vuelve a tuning.txt)
+    std::string s(cmd);
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
+    {
+        const std::lock_guard<std::mutex> lk(g_live_mutex);
+        if (s.rfind("set ", 0) == 0) {
+            const size_t eq = s.find('=', 4);
+            if (eq == std::string::npos) return false;
+            const std::string name = s.substr(4, eq - 4);
+            Tune tn{(int)std::strtol(s.c_str() + eq + 1, nullptr, 0), -1};
+            const size_t comma = s.find(',', eq);
+            if (comma != std::string::npos) tn.prio = (int)std::strtol(s.c_str() + comma + 1, nullptr, 0);
+            if (tn.core < 0 || tn.core > 3) return false;
+            g_live[name] = tn;
+        } else if (s == "clear") { g_live.clear(); g_ignore_file = true; }
+        else if (s == "file") { g_live.clear(); g_ignore_file = false; }
+        else return false;
+        g_tune_state = s;
+    }
+    std::vector<KnownThread> ks;
+    { const std::lock_guard<std::mutex> lock(g_known_mutex); ks = g_known; }
+    for (const KnownThread &k : ks) apply_thread_profile(k.h, k.name, k.base_prio);
+    vt::logf("tuning en vivo: %s", s.c_str());
+    return true;
+}
+const char *tune_state() { static char buf[96]; const std::lock_guard<std::mutex> lk(g_live_mutex); std::snprintf(buf, sizeof buf, "%s", g_tune_state.c_str()); return buf; }
+unsigned telemetry_threads(unsigned *handles, char names[][24], unsigned max) {
+    const std::lock_guard<std::mutex> lock(g_known_mutex);
+    unsigned n = 0;
+    for (const KnownThread &k : g_known) {
+        if (n >= max) break;
+        handles[n] = k.h;
+        std::snprintf(names[n], 24, "%s", k.name.c_str());
+        n++;
+    }
+    return n;
+}
 void dump_threads() {
     const std::lock_guard<std::mutex> lock(g_known_mutex);
     const Handle self = threadGetCurHandle();

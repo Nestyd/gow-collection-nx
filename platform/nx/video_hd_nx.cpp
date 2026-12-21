@@ -420,6 +420,7 @@ bool video_hd_active() {
     return g_on && !g_failed;
 }
 
+bool video_bink_playing(); // hle_io.cpp
 bool video_hd_frame_nx(int64_t bink_frame, VideoFrameNX &out) {
     const std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on || g_failed) return false;

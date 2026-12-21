@@ -14,6 +14,13 @@ void init();
 void register_main_thread(); // a thread que chama entra na lista do vigia
 void dump_threads();        // registra onde cada thread está (pausando uma por vez)
 void prof_start();          // amostragem da thread main do jogo (logs/perfil_<jogo>.txt)
+// Telemetria em tempo real (nossa): TCP para o PC, 1 linha JSON por segundo (data/telemetry.txt = "ip:porta").
+void telemetry_start();
+void telemetry_frame(double ms); // a cada quadro apresentado
+bool live_tune(const char *cmd); // ajuste de hilos en vivo (comandos desde el PC por la telemetria)
+const char *tune_state();
+void telemetry_log(const char *line); // copia cada linha do log para o PC
+unsigned telemetry_threads(unsigned *handles, char names[][24], unsigned max); // threads conhecidas
 void dump_fs_ops(bool recent);       // operações no SD pendentes e as últimas concluídas
 void set_clocks(); // CPU e GPU no máximo do modo (clkrst)
 void log_clocks(); // relógios atuais no log

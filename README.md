@@ -1,3 +1,7 @@
+> [!NOTE]
+> **Fork de [gerisson1996/gow-collection-nx](https://github.com/gerisson1996/gow-collection-nx)** con cambios de rendimiento
+> y un camino de compilación sobre una base pública. Detalles y mediciones en [android-base/README.md](android-base/README.md).
+
 <div align="center">
 
 <img src=".github/banner.svg" alt="God of War Collection NX" width="100%">
