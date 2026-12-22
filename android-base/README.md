@@ -39,8 +39,8 @@ Copia el contenido de `out/sd/` a la raíz de la SD y añade `shaders/` (ver aba
 Homebrew Menu en modo *title takeover* (mantén R al abrir un juego), no desde el Álbum. El launcher
 `gow-nx.nro` no se compila aquí (`launcher/build.sh`).
 
-Opciones: `--out DIR`, `--workbin ARCHIVO`, `--jobs N`, `--lto` (sin diferencia medida), `--pgo-generate`,
-`--pgo-use DIR`.
+Opciones: `--out DIR`, `--workbin ARCHIVO`, `--jobs N`, `--lto` (sin diferencia medida), `--no-pgo`,
+`--pgo-generate`, `--pgo-use DIR`.
 
 ## Shaders (imprescindibles para ver imagen)
 
@@ -55,19 +55,34 @@ Deja los dos `.pak` en `out/sd/switch/gow-nx/shaders/` (lo ya traducido queda en
 SD, borra `shaders/miss` y repite hasta que el log no diga `sem spv no cache`. Con un pack incompleto
 *God of War II* se queda en la primera carga. Más detalle (en portugués): [../docs/BUILDING.md](../docs/BUILDING.md).
 
+## Rendimiento: qué se aplica solo
+
+Por defecto `build.sh` genera God of War con todas las mejoras medidas (detalle en [PERFORMANCE.md](PERFORMANCE.md)):
+
+- recompilador con `perf/0001-vitarecomp.patch` y banderas `ARC_SWORD`, `ARC_NEON_INTRIN`, `ARC_LIVE_SYNC`,
+  `ARC_DLOCAL` (`ARC_FAST_IMPORT` y `ARC_FPCR_FZDN` quedan apagadas);
+- cuatro funciones reescritas a mano (`perf/arc_hot.c`), encendidas; `perf/redirect.py` las conecta;
+- el perfil PGO de `perf/profile/` (solo contadores de ejecución, sin código ni datos del juego).
+
+El build **termina con error** si el parche, las funciones a mano o el perfil no encajan (otra versión del juego,
+del recompilador o del compilador). Con `--no-pgo` se compila sin perfil, más lento. God of War II se compila con
+el recompilador original y sin perfil (libc y libfios2 sí llevan las mejoras).
+
+En vivo, por la telemetría: `opt part=0|1` (partículas), `opt neon=0|1` (matrices y vértices),
+`opt render=0|1` (cachés de `Render`, apagadas: sin probar en consola) y `opt todo=0|1`. ZL + R3 pone una marca.
+
 ## PGO con tu propio perfil (opcional)
 
-El perfil sale de tus partidas y deriva del código del juego: **no se publica**.
-
-1. `./build.sh --game ... --pgo-generate` y copia ese NRO a la SD.
+1. `./build.sh --game ... --pgo-generate` y copia ese NRO a la SD. En la SD, crea antes las carpetas
+   `switch/gow-nx/pgo/obj_gow1` y `switch/gow-nx/pgo/modobj/{gow1,libc,libfios2}` (libgcov no las crea).
 2. En el PC: `python -I ../tools/telemetry/telemetry_listener.py`; en la SD, `data/telemetry.txt` con
    `IP_DEL_PC:28771`.
-3. Juega las zonas pesadas y añade la línea `gcov` a `tools/telemetry/cmd.txt`: el juego graba el perfil en
-   `sdmc:/switch/gow-nx/pgo/`.
+3. Juega las zonas pesadas y añade la línea `gcov` al `cmd.txt` que está junto al receptor.
 4. Copia `sdmc:/switch/gow-nx/pgo/modobj` al PC (contiene `gow1/`, `libc/`, `libfios2/` con los `.gcda`).
 5. `./build.sh --game ... --pgo-use /ruta/modobj`
 
-Un perfil solo sirve para el mismo C generado y el mismo compilador (ambos fijados aquí).
+Un perfil solo sirve para el mismo C generado, las mismas rutas dentro del contenedor y el mismo compilador (todo
+fijado aquí).
 
 ## Vídeos HD (opcional)
 
@@ -96,6 +111,7 @@ Cada proyecto conserva su licencia; ver [../THIRD_PARTY_NOTICES.md](../THIRD_PAR
 | `build.sh` | punto de entrada (en el PC) |
 | `scripts/container_build.sh` | los pasos, dentro del contenedor |
 | `0001-runtime-merged-on-6cc45a6.patch`, `MERGE_NOTES.md` | cambios del port sobre la base y cómo se fusionaron |
+| `perf/` | parches de rendimiento, funciones a mano y perfil PGO |
 | `plans/` | planos de enlace (dirección base de cada módulo) |
 | `pfsdec/` | descifrado PFS con tu `work.bin` |
 | `nvk_stub.c` | sustituye a NVK |

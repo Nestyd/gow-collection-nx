@@ -25,7 +25,7 @@ audio 5,5 · partículas 5,2. El fotograma dura ~18,8 ms: **quedan ~3 ms en que 
 - Precarga de `shaders.pak` y quitar el diagnóstico periódico de imagen (paradas de ~9 s y ~6 s).
 - `arc_dispatch` por tabla (antes: búsqueda binaria copiada dentro de cientos de funciones).
 - Recompilador: registros S directos, NEON f32 con intrínsecos, guardar/releer solo lo vivo alrededor de
-  llamadas y registros D en variables locales. **Todavía no están en este repositorio.**
+  llamadas y registros D en variables locales (`perf/0001-vitarecomp.patch`).
 
 ## Qué no sirvió o quedó apagado
 
@@ -101,10 +101,13 @@ pesados, peor en todas las parejas). Descartado. Las esperas de `main` en combat
 Favorecen en 4 de 6 parejas; `main` por fotograma no baja (13,6 frente a 13,1). Sin fallos visibles.
 Fotogramas lentos: no hay un pico periódico; son tramos en los que todos los hilos cuestan más (`main` +2,9 ms).
 
+La medición de esperas (líneas `evwait` en el log) fue un diagnóstico temporal y **no está en el build**: se
+anotaba en `evf_wait` (`hle_kernel.cpp`) el tiempo por hilo, evento y quién lo despertaba.
+
 ## Siguiente, por orden
 
-1. Optimizar a mano `81118b58` (partículas): ataca la mayor espera identificada de `main`.
-2. Las tres funciones NEON de `main` (12,4 %) con versiones nativas, validadas bit a bit.
+1. A/B en consola de las cachés de `Render` (`opt render=1`).
+2. Grabar un perfil nuevo que cubra más zonas.
 3. A/B sin recompilar: `set Particle Thread=2,0x28`.
 4. Abaratar `Render` (mapas, `content_hash`) para recortar la espera de `Render Done` (0,8 ms).
 5. Medir los picos, no la media: para 60 estables el peor 1 % tiene que caber en 16,7 ms.

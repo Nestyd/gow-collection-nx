@@ -10,9 +10,9 @@ Pulir el funcionamiento y el rendimiento del port hasta llegar a **60 FPS establ
 
 ## Estado
 
-**El objetivo todavía no se ha alcanzado.** En el combate contra la Hydra (*God of War*) estamos en ~42-45 FPS,
-sin bajar de 30. Lo que limita es el hilo principal del juego: ~20 ms de trabajo por fotograma, frente a los
-16,7 ms que permite 60 FPS.
+**El objetivo todavía no se ha alcanzado.** En el combate contra la Hydra (*God of War*) se partió de ~39-42 FPS de
+media; con todas las mejoras, la última medición comparable da ~53 (p10 ~49). El hilo principal del juego gasta
+~16 ms por fotograma, al límite de los 16,7 ms de 60 FPS.
 
 Las mediciones son de pocas partidas en una sola consola: tómalas como orientación.
 
@@ -27,13 +27,15 @@ Las mediciones son de pocas partidas en una sola consola: tómalas como orientac
 
 ## Qué hay de nuevo aquí
 
+- Recompilador mejorado, funciones calientes reescritas y perfil PGO, aplicados por el build
+  ([android-base/PERFORMANCE.md](android-base/PERFORMANCE.md): 53 FPS de media en la pelea de la Hydra, medido en pocas partidas).
 - Telemetría por red en tiempo real y reparto de hilos ajustable desde el PC (`tools/telemetry/`).
 - Compilación sobre una base pública, sin NVK (solo deko3d): [android-base/README.md](android-base/README.md).
 
 ## Lo que sigue
 
-Mejorar el código que genera el recompilador (las llamadas entre funciones), que es donde se va el tiempo del
-hilo principal.
+Medir en consola las cachés de `Render` (incluidas, apagadas) y ampliar el perfil PGO. Las mejoras del recompilador,
+las funciones a mano y el perfil ya salen solos de `android-base/build.sh`.
 
 ## Uso
 
