@@ -61,6 +61,9 @@ Núcleo 2, ms de CPU por fotograma: `copia dk` 8,4 + audio 5,5 + partículas 5,2
 60 FPS. Es el candidato para usar el 4.º núcleo (mover audio o `copia dk`), que antes no cambió nada porque el
 límite era `main`. **Sin probar en estas condiciones.**
 
+Primer A/B con el audio en el 4.º núcleo (barco e Hydra, ~30 s pesados por lado): 54,3 frente a 53,1 FPS.
+Dentro del ruido: no concluye nada.
+
 ## Siguiente, por orden
 
 1. A/B en vivo: audio o `copia dk` al 4.º núcleo (`set audio_out_thread=3`), sin recompilar.
