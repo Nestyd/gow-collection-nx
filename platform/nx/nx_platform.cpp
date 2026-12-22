@@ -318,7 +318,7 @@ void *thread_entry(void *arg) {
     }
 }
 // Ajuste de hilos sin recompilar (codigo nuestro): data/tuning.txt, una linea por hilo: "nombre=nucleo[,prioridad]"
-// p.ej. "Particle Thread=1" o "audio_out_thread=1,0x28". Sin archivo, o hilo sin linea: el reparto original del port.
+// p.ej. "Particle Thread=1" o "audio_out_thread=1,0x28". Sin archivo, o hilo sin linea: el reparto de abajo.
 struct Tune { int core; int prio; };
 static std::mutex g_live_mutex;
 static std::map<std::string, Tune> g_live;
@@ -393,6 +393,8 @@ void apply_thread_profile(Handle me, const std::string &name, s32 base_prio) {
     // gravação Vulkan (núcleo 2, 0x2B) está ocupada.
     else if (name == "audio" || name == "audio_out_thread" || name == "SndStreamThread")
         svcSetThreadCoreMask(me, 2, 0x7), prio = 0x28;
+    // Particulas en el nucleo 2 por delante de "copia dk" (0x2B): +6 % FPS medido. data/tuning.txt puede cambiarlo.
+    else if (name == "Particle Thread") svcSetThreadCoreMask(me, 2, 0x4), prio = 0x2A;
     else svcSetThreadCoreMask(me, 2, 0x7);
     {
         const std::lock_guard<std::mutex> lk(g_live_mutex);
@@ -550,7 +552,7 @@ bool live_tune(const char *cmd) {
         return true;
     }
 #endif
-    // "set nombre=nucleo[,prio]" | "clear" (vuelve al reparto original del port, ignorando tuning.txt) | "file" (vuelve a tuning.txt)
+    // "set nombre=nucleo[,prio]" | "clear" (vuelve al reparto por defecto, ignorando tuning.txt) | "file" (vuelve a tuning.txt)
     std::string s(cmd);
     while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
     if (s.rfind("opt ", 0) == 0) {
