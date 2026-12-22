@@ -287,7 +287,7 @@ index a7b8e8e..ba453ab 100644
      ret(ctx, SCE_OK);
  }
 diff --git a/runtime/vitart/hle_io.cpp b/runtime/vitart/hle_io.cpp
-index d16d1da..d4222db 100644
+index d16d1da..42ab9cf 100644
 --- a/runtime/vitart/hle_io.cpp
 +++ b/runtime/vitart/hle_io.cpp
 @@ -1,6 +1,7 @@
@@ -298,7 +298,66 @@ index d16d1da..d4222db 100644
  #include "vitart.h"
  #include "video_hd.h"
  #include <thread>
-@@ -935,6 +936,9 @@ VT_HLE(sceIoPread) {
+@@ -542,9 +543,12 @@ static int64_t now_ms() {
+ static bool hbink_matches(const uint32_t *v, uint32_t w, uint32_t h, uint32_t frames) {
+     return v[0] == w && v[1] == h && v[2] == frames && v[3] <= frames && v[4] <= frames;
+ }
+-static uint32_t hbink_find(uint32_t w, uint32_t h, uint32_t frames) {
++static std::atomic<uint32_t> g_hbink_last{0}; // onde o HBINK anterior estava: os videos seguintes caem perto
++// perto: so a vizinhanca do anterior (~8 MB). suave: varredura inteira em pedacos de 1 MB com pausa entre eles, para
++// nao tomar um nucleo inteiro (e a cache) por ~2 s enquanto o jogo roda.
++static uint32_t hbink_find(uint32_t w, uint32_t h, uint32_t frames, bool perto = false, bool suave = false) {
+     uint8_t *base = mem_base();
+-    static std::atomic<uint32_t> last{0}; // onde o HBINK anterior estava: os videos seguintes caem perto
++    auto &last = g_hbink_last;
+     if (const uint32_t at = last.load()) {
+         const uint32_t lo = at > (4u << 20) ? at - (4u << 20) : 0, hi = at + (4u << 20);
+         for (uint8_t *p = base + lo; p < base + hi;) {
+@@ -561,12 +565,17 @@ static uint32_t hbink_find(uint32_t w, uint32_t h, uint32_t frames) {
+             p = end;
+         }
+     }
++    if (perto) return 0;
+     for (uint8_t *p = base; p < base + 0x100000000ull;) {
+         MEMORY_BASIC_INFORMATION mi{};
+         if (!VirtualQuery(p, &mi, sizeof mi)) break;
+         uint8_t *end = (uint8_t *)mi.BaseAddress + mi.RegionSize;
+         if (mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+             for (uint8_t *q = (uint8_t *)(((uintptr_t)p + 3) & ~(uintptr_t)3); q + 20 <= end; q += 4) {
++                if (suave && !((uintptr_t)q & 0xFFFFF)) {
++                    if (!g_video_open) return 0; // o video acabou: nao ha o que procurar
++                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
++                }
+                 uint32_t v[5];
+                 std::memcpy(v, q, 20);
+                 if (hbink_matches(v, w, h, frames)) return last = (uint32_t)(q - base);
+@@ -593,7 +602,15 @@ int64_t video_bink_frame() {
+     if (now_ms() - g_video_read_ms > 500 || g_hbink_busy.exchange(true)) return -1;
+     vt::spawn_detached([gen, w, h, frames] {
+         const auto t0 = std::chrono::steady_clock::now();
+-        const uint32_t a = hbink_find(w, h, frames);
++        // o jogo cria o HBINK um pouco depois de abrir o arquivo (as vezes so quando a cena comeca): com um anterior
++        // conhecido, tenta so perto dele (~5 ms) a cada 100 ms por ate 20 s; a varredura inteira e o ultimo recurso
++        uint32_t a = 0;
++        const bool conhecido = g_hbink_last.load() != 0;
++        for (int i = 0; conhecido && !a && i < 200 && g_video_open && g_video_gen == gen; i++) {
++            if (i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
++            a = hbink_find(w, h, frames, true);
++        }
++        if (!a && g_video_open && g_video_gen == gen) a = hbink_find(w, h, frames, false, conhecido);
+         static int logged = 0;
+         if (logged++ < 40)
+             logf("vitart: busca do HBINK: %s em %.0f ms", a ? "achado" : "não achado",
+@@ -601,7 +618,7 @@ int64_t video_bink_frame() {
+         if (a) g_hbink_async = a, g_hbink_async_gen = gen;
+         std::this_thread::sleep_for(std::chrono::milliseconds(a ? 0 : 200));
+         g_hbink_busy = false;
+-    });
++    }, "busca video");
+     return -1;
+ }
+ 
+@@ -935,6 +952,9 @@ VT_HLE(sceIoPread) {
      const int64_t off = (int64_t)((uint64_t)arg(ctx, 4) | ((uint64_t)arg(ctx, 5) << 32));
      if (video_cut(arg(ctx, 0))) return ret(ctx, 0);
      int64_t *pos = nullptr;
