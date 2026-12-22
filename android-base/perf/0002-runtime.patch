@@ -189,6 +189,80 @@ index c0d1600..1550d59 100644
  struct MissCache { uint32_t target, gen; arc_func fn; };
  static thread_local MissCache t_miss_cache[256];
  static void host_dispatch_miss(arc_ctx *ctx, uint32_t target, uint32_t from) {
+diff --git a/runtime/vitart/gxm_dk.cpp b/runtime/vitart/gxm_dk.cpp
+index 105e993..d7cf6c6 100644
+--- a/runtime/vitart/gxm_dk.cpp
++++ b/runtime/vitart/gxm_dk.cpp
+@@ -12,6 +12,7 @@
+ // memória de comandos; texturas e alvos num heap de blocos de 64 MB; descritores de imagem e de sampler em tabelas
+ // fixas, ligadas uma vez por lista de comandos.
+ #ifdef __SWITCH__
++extern "C" { extern volatile unsigned int arc_hot_flags; } // nx_platform.cpp
+ #include "gxm_vk.h"
+ #include "gxm_overlay.h"
+ #include "gxm_window.h"
+@@ -587,6 +588,9 @@ std::atomic<uint32_t> g_cq_head{0}, g_cq_tail{0};
+ std::atomic<bool> g_cq_sleep{false};
+ std::mutex g_cq_m;
+ std::condition_variable g_cq_cv;
++// Um só aviso por sono (bit 8 de arc_hot_flags, "opt cola"): com o aviso antigo, se a thread de cópia perdia o núcleo 2 com ele
++// na mão (partículas, som), a Render ficava presa em cq_wake até ela voltar (~4 ms por quadro medidos na Hydra).
++bool cq_sem_candado() { return arc_hot_flags & 8u; }
+ std::atomic<uint64_t> g_cq_rec_ns{0}; // tempo da thread copiando
+ 
+ void cq_worker() {
+@@ -598,10 +602,22 @@ void cq_worker() {
+             const uint64_t until = armGetSystemTick() + armNsToTicks(60000);
+             while ((h = g_cq_head.load(std::memory_order_acquire)) == t && armGetSystemTick() < until) {
+             }
+-            if (h == t) {
++            // as duas esperas têm prazo: trocar de modo ao vivo nunca deixa a thread dormindo no sinal do outro
++            if (h == t && cq_sem_candado()) {
++                {
++                    std::unique_lock<std::mutex> lk(g_cq_m);
++                    for (;;) {
++                        g_cq_sleep.store(true); // antes de reler a fila: quem publica depois disto vê true e avisa
++                        if ((h = g_cq_head.load()) != t) break;
++                        g_cq_cv.wait_for(lk, std::chrono::milliseconds(20));
++                        if ((h = g_cq_head.load()) != t) break;
++                    }
++                    g_cq_sleep.store(false);
++                }
++            } else if (h == t) {
+                 std::unique_lock<std::mutex> lk(g_cq_m);
+                 g_cq_sleep.store(true);
+-                while ((h = g_cq_head.load()) == t) g_cq_cv.wait(lk);
++                while ((h = g_cq_head.load()) == t) g_cq_cv.wait_for(lk, std::chrono::milliseconds(20));
+                 g_cq_sleep.store(false);
+             }
+         }
+@@ -617,6 +633,15 @@ void cq_worker() {
+ }
+ void cq_wake() {
+     if (!g_cq_sleep.load()) return;
++    if (cq_sem_candado()) {
++        // Só o primeiro aviso de cada sono pega o mutex. Os seguintes veem false e saem: mesmo que a cópia perca o núcleo
++        // com o mutex na mão ao acordar, ninguém fica preso nele. (LEvent falhou no console: 24 FPS, avisos perdidos.)
++        if (g_cq_sleep.exchange(false)) {
++            { std::lock_guard<std::mutex> lk(g_cq_m); }
++            g_cq_cv.notify_one();
++        }
++        return;
++    }
+     std::lock_guard<std::mutex> lk(g_cq_m);
+     g_cq_cv.notify_one();
+ }
+@@ -629,7 +654,9 @@ void cq_sync() {
+     cq_wake();
+     while (g_cq_tail.load(std::memory_order_acquire) != h) {
+         cq_wake();
+-        svcSleepThread(0); // cede o núcleo (a cópia roda em outro)
++        // svcSleepThread(0) só cede a threads da MESMA prioridade. Quem espera aqui (fila de apresentação) divide o núcleo 2
++        // com a cópia; com o mutex antigo o bloqueio cedia o núcleo sem querer. Sem ele, é preciso dormir de verdade.
++        svcSleepThread(cq_sem_candado() ? 30000 : 0);
+     }
+ }
+ void cq_start() {
 diff --git a/runtime/vitart/hle_gxm.cpp b/runtime/vitart/hle_gxm.cpp
 index a7b8e8e..ba453ab 100644
 --- a/runtime/vitart/hle_gxm.cpp
@@ -367,3 +441,30 @@ index d16d1da..42ab9cf 100644
      if (auto pt = file_patch(arg(ctx, 0), &pos)) {
          const int n = patched_read(fd, *pt, arg(ctx, 1), arg(ctx, 2), off);
          return ret(ctx, n < 0 ? SCE_ERROR_ERRNO_EBADF : (uint32_t)n);
+diff --git a/runtime/vitart/input_map.cpp b/runtime/vitart/input_map.cpp
+index b458712..c53ad8e 100644
+--- a/runtime/vitart/input_map.cpp
++++ b/runtime/vitart/input_map.cpp
+@@ -12,6 +12,9 @@
+ // sem o arquivo (ou sem uma ação nele) fica o padrão do jogo (game_default_controls). O arquivo é relido quando
+ // muda: dá pra trocar com o jogo aberto. Combinação apertada esconde a tecla sozinha (SHIFT+MBUTTON não aperta
+ // também o MBUTTON comum).
++#ifdef __SWITCH__
++extern "C" { extern volatile unsigned int arc_hot_flags; } // nx_platform.cpp
++#endif
+ #include "input_map.h"
+ #include "game.h"
+ #include "vitart.h"
+@@ -177,7 +180,12 @@ void recarregar_se_preciso() {
+ #else
+     const uint64_t agora = vt_now_ns() / 1000000ull; // ms, como o GetTickCount64
+ #endif
++#ifdef __SWITCH__
++    // no console a consulta ao SD custa ~1,5 ms na thread do jogo, 2 vezes por segundo, e o arquivo só muda com o jogo fechado
++    if (g_jogo == game_id() && ((arc_hot_flags & 8u) || agora - g_ultimo_teste < 500)) return;
++#else
+     if (g_jogo == game_id() && agora - g_ultimo_teste < 500) return;
++#endif
+     g_ultimo_teste = agora;
+     const std::string arq = data_path() + "/controles_" + game_tag() + ".ini";
+     std::error_code ec;
