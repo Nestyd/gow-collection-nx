@@ -48,6 +48,19 @@ audio 5,5 · partículas 5,2. El fotograma dura ~18,8 ms: **quedan ~3 ms en que 
 - El muestreador del port (`VITART_NX_PROF`) pausa hilos cada 4 ms: sirve para diagnosticar, no para medir FPS.
 - Varias pilas del muestreador salen mal reconstruidas: confirmar con un contador antes de arreglar nada.
 
+## A qué espera `main` (medido el 22-dic, en combate a 53-58 FPS)
+
+| Espera | ms por fotograma |
+|---|---|
+| `Particle Thread Done Event` (partículas) | ~0,5-1,7 |
+| `Render Done` | ~0,1 (sube a 4-7 en otros tramos) |
+
+El resto hasta los ~3 ms no sale de event flags: sin identificar. El despertar tarda 0,01 ms (no es el problema).
+
+Núcleo 2, ms de CPU por fotograma: `copia dk` 8,4 + audio 5,5 + partículas 5,2 = **19,1**, más que los 16,7 de
+60 FPS. Es el candidato para usar el 4.º núcleo (mover audio o `copia dk`), que antes no cambió nada porque el
+límite era `main`. **Sin probar en estas condiciones.**
+
 ## Siguiente, por orden
 
 1. Averiguar qué hilo despierta a `main` (`sceKernelWaitEventFlag`) y cuánto tarda. Sin medir esto, no mover hilos.
