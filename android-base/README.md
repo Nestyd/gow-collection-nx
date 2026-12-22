@@ -49,7 +49,7 @@ No hace falta jugar para obtenerlos. El renderizador lee `shaders/shaders.pak` y
 build los saca de tu copia: los programas GXP están dentro de `gow1.self` y `gow2.self` (bloques gzip) y unos pocos en
 `System.psarc`. Se extraen (`scripts/extract_shaders.py`), se traducen a SPIR-V y DKSH en paralelo y quedan en
 `out/sd/switch/gow-nx/shaders/`, para los dos juegos aunque no pidas `--gow2`. Lo traducido se guarda en `out/cache/`:
-las siguientes compilaciones no lo repiten. El build avisa si el número de programas extraídos no es el esperado y
+las siguientes compilaciones no lo repiten. La primera vez este paso tardó unos 2 minutos con 16 hilos. El build avisa si el número de programas extraídos no es el esperado y
 deja en `out/cache/shaders_sin_traducir.txt` los que el traductor no sabe convertir: con PCSA00126 son 2 de 10.060, que
 tampoco están en el pack publicado del port. Contra ese pack, los 9.707 programas salen con SPIR-V idéntico (el
 traductor lleva un arreglo, `perf/0003-usse-gather.patch`). En el pack de deko3d algunos DKSH cambian en un byte entre
