@@ -259,7 +259,7 @@ bool applet_loop() {
 
 // port-hot: interruptores de las optimizaciones (fuera de todo namespace: enlace C global).
 #ifndef ARC_HOT_DEFAULT
-#define ARC_HOT_DEFAULT 3
+#define ARC_HOT_DEFAULT 27 // particulas, NEON, cola de copia y audio; caches de Render (4) apagadas
 #endif
 extern "C" { volatile uint32_t arc_hot_flags = ARC_HOT_DEFAULT; }
 
@@ -325,10 +325,12 @@ static std::map<std::string, Tune> g_live;
 static bool g_ignore_file = false;
 static std::string g_tune_state = "archivo";
 
-// Optimizaciones de port-hot, conmutables en vivo ("opt part=0|1", "opt neon=0|1", "opt render=0|1"). Bits de
-// arc_hot_flags: 1 = particulas (arc_hot.c), 2 = NEON de matrices y vertices (arc_hot.c), 4 = caches de Render.
-static const struct { const char *name; uint32_t bit; } kHotOpts[] = {{"part", 1u}, {"neon", 2u}, {"render", 4u}};
-// "opt nombre=0|1 [nombre=0|1 ...]" ("todo" cambia las tres). Devuelve false, sin cambiar nada, si algo no se entiende.
+// Optimizaciones de port-hot, conmutables en vivo ("opt part=0|1", "opt neon=0|1", "opt render=0|1",
+// "opt cola=0|1", "opt audio=0|1"). Bits de arc_hot_flags: 1 = particulas (arc_hot.c), 2 = NEON de matrices y vertices
+// (arc_hot.c), 4 = caches de Render, 8 = cola de copia con un aviso por sueno (gxm_dk.cpp) y sin releer el .ini de
+// controles (input_map.cpp), 16 = audio rapido (hle_ngs.cpp).
+static const struct { const char *name; uint32_t bit; } kHotOpts[] = {{"part", 1u}, {"neon", 2u}, {"render", 4u}, {"cola", 8u}, {"audio", 16u}};
+// "opt nombre=0|1 [nombre=0|1 ...]" ("todo" cambia todas menos las caches de Render). Devuelve false, sin cambiar nada, si algo no se entiende.
 static bool hot_opt(const std::string &args) {
     uint32_t f = arc_hot_flags;
     size_t i = 0;
@@ -341,7 +343,7 @@ static bool hot_opt(const std::string &args) {
         i = j;
         if (w.size() < 3 || w[w.size() - 2] != '=' || (w.back() != '0' && w.back() != '1')) return false;
         const std::string name = w.substr(0, w.size() - 2);
-        uint32_t bits = name == "todo" ? 7u : 0u;
+        uint32_t bits = name == "todo" ? 27u : 0u;
         for (const auto &o : kHotOpts) if (name == o.name) bits = o.bit;
         if (!bits) return false;
         f = w.back() == '1' ? f | bits : f & ~bits;
@@ -600,7 +602,7 @@ const char *tune_state() {
     static char buf[96];
     const std::lock_guard<std::mutex> lk(g_live_mutex);
     const uint32_t f = arc_hot_flags;
-    std::snprintf(buf, sizeof buf, "part=%u neon=%u render=%u; %.60s", f & 1u, (f >> 1) & 1u, (f >> 2) & 1u, g_tune_state.c_str());
+    std::snprintf(buf, sizeof buf, "part=%u neon=%u render=%u cola=%u audio=%u; %.44s", f & 1u, (f >> 1) & 1u, (f >> 2) & 1u, (f >> 3) & 1u, (f >> 4) & 1u, g_tune_state.c_str());
     return buf;
 }
 unsigned telemetry_threads(unsigned *handles, char names[][24], unsigned max) {

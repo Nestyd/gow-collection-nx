@@ -119,8 +119,9 @@ step "5/6 módulos del juego (PGO: $PGO, LTO: ${LTO:-0})"
 BASE=-O3; if [ "${LTO:-0}" = 1 ]; then BASE="$BASE -flto"; fi
 PERF_MODS="libc libfios2"; OTHER_MODS=
 for g in $GAMES; do if [ $g = gow1 ]; then PERF_MODS="$PERF_MODS gow1"; else OTHER_MODS="$OTHER_MODS $g"; fi; done
-# PGOFLAGS/PGOLINK son del runtime; ARC_HOT_DEFAULT=3 deja encendidas las funciones a mano (partículas y NEON)
-export PGOFLAGS=-DARC_HOT_DEFAULT=3 PGOLINK=
+# PGOFLAGS/PGOLINK son del runtime; ARC_HOT_DEFAULT=27 deja encendidos partículas y NEON a mano, cola de copia y audio
+# (bits 1+2+8+16; las cachés de Render, bit 4, quedan apagadas)
+export PGOFLAGS=-DARC_HOT_DEFAULT=27 PGOLINK=
 MOPT=$BASE; MPROF=; OOPT=$BASE
 case $PGO in
   generate) # el perfil se graba con las funciones originales (las versiones a mano apagadas)
