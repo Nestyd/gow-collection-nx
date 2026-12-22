@@ -79,9 +79,21 @@ no se ha confirmado.
 pesados, peor en todas las parejas). Descartado. Las esperas de `main` en combate: partículas 1,4 ms,
 `Render` 0,8 ms y ~0,9 ms sin identificar, por fotograma.
 
+## Dónde gasta el tiempo cada hilo (muestreador, antes de los cambios 2, 3, 4 y 6; sesión entera)
+
+- `main` activo: 95 % código recompilado del juego, 2,9 % funciones del sistema, 1,6 % libc. Los atajos en las
+  funciones del sistema o los imports directos no pueden dar a `main` más de ~3 %.
+- Perfil de `main` plano: la función mayor es el 5,3 % (`8110e65c`, matrices). Con `810b31ce` y `810b354e` (NEON)
+  suman el 12,4 %.
+- Hilo de partículas (`81117160`): lo domina una sola función, `81118b58`, el 18,5 % de las instrucciones del
+  juego en el perfil PGO viejo. `main` espera a este hilo 1,4 ms por fotograma.
+- `Render` activo: 38 % funciones del sistema, 28 % juego, 17 % renderizador. Hay búsquedas en mapas (3,8 %) y
+  `content_hash` (2,5 %) evitables.
+
 ## Siguiente, por orden
 
-1. A/B sin recompilar: prioridad de `Particle Thread` más alta en el núcleo 2 (`set Particle Thread=2,0x28`).
-2. Identificar el ~1,5 ms de espera que no sale de event flags.
-3. Bajar más `main`: imports directos (validándolos) y las funciones calientes (`81118b58`, matrices `8110e65c`).
-4. Medir los picos, no la media: para 60 estables hace falta que el peor 1 % quepa en 16,7 ms.
+1. Optimizar a mano `81118b58` (partículas): ataca la mayor espera identificada de `main`.
+2. Las tres funciones NEON de `main` (12,4 %) con versiones nativas, validadas bit a bit.
+3. A/B sin recompilar: `set Particle Thread=2,0x28`.
+4. Abaratar `Render` (mapas, `content_hash`) para recortar la espera de `Render Done` (0,8 ms).
+5. Medir los picos, no la media: para 60 estables el peor 1 % tiene que caber en 16,7 ms.
