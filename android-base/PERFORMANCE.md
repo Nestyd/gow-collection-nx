@@ -75,9 +75,13 @@ Dentro del ruido: no concluye nada.
 Es ruido: no se deja ninguno por defecto. La hipótesis de que el núcleo 2 (19 ms de trabajo) limita los 60
 no se ha confirmado.
 
+`Particle Thread` en el 4.º núcleo (prioridad 0x2A): **peor**, 55,4 → 51,1 FPS (p10 52,5 → 45,5; 39 / 62 s
+pesados, peor en todas las parejas). Descartado. Las esperas de `main` en combate: partículas 1,4 ms,
+`Render` 0,8 ms y ~0,9 ms sin identificar, por fotograma.
+
 ## Siguiente, por orden
 
-1. Repartir el fotograma: ver qué hace `main` en los ~3 ms que no trabaja (planificador, semáforos, mutex, pantalla).
+1. A/B sin recompilar: prioridad de `Particle Thread` más alta en el núcleo 2 (`set Particle Thread=2,0x28`).
 2. Identificar el ~1,5 ms de espera que no sale de event flags.
 3. Bajar más `main`: imports directos (validándolos) y las funciones calientes (`81118b58`, matrices `8110e65c`).
 4. Medir los picos, no la media: para 60 estables hace falta que el peor 1 % quepa en 16,7 ms.
