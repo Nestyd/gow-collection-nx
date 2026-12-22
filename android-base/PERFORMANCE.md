@@ -63,7 +63,7 @@ límite era `main`. **Sin probar en estas condiciones.**
 
 ## Siguiente, por orden
 
-1. Averiguar qué hilo despierta a `main` (`sceKernelWaitEventFlag`) y cuánto tarda. Sin medir esto, no mover hilos.
-2. Según lo que salga: solapar ese trabajo con el fotograma siguiente o llevarlo a un núcleo libre.
+1. A/B en vivo: audio o `copia dk` al 4.º núcleo (`set audio_out_thread=3`), sin recompilar.
+2. Identificar el ~1,5 ms de espera que no sale de event flags.
 3. Bajar más `main`: imports directos (validándolos) y las funciones calientes (`81118b58`, matrices `8110e65c`).
 4. Medir los picos, no la media: para 60 estables hace falta que el peor 1 % quepa en 16,7 ms.
