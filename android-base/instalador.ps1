@@ -136,9 +136,10 @@ try {
   foreach ($f in 'gow1.nro', 'gow2.nro', 'shaders\shaders.pak', 'shaders\shaders_dk.pak') {
     if (-not (Test-Path -LiteralPath (Join-Path $nx $f))) { Falla "La compilacion termino, pero falta $f." }
   }
-  # En la carpeta /switch, para que aparezcan solos en el Homebrew Menu
-  Copy-Item -LiteralPath (Join-Path $nx 'gow1.nro') (Join-Path $sd 'switch\God of War.nro') -Force
-  Copy-Item -LiteralPath (Join-Path $nx 'gow2.nro') (Join-Path $sd 'switch\God of War II.nro') -Force
+  # En /switch aparecen solos en el Homebrew Menu. Se mueven, no se copian: dentro de gow-nx pisarian los del launcher
+  # original de quien ya lo tenga.
+  Move-Item -LiteralPath (Join-Path $nx 'gow1.nro') (Join-Path $sd 'switch\God of War.nro') -Force
+  Move-Item -LiteralPath (Join-Path $nx 'gow2.nro') (Join-Path $sd 'switch\God of War II.nro') -Force
   Set-Content -LiteralPath (Join-Path $Salida 'LEEME.txt') -Encoding UTF8 -Value @'
 COMO INSTALARLO
 1. Conecta la tarjeta SD de tu Switch al PC.

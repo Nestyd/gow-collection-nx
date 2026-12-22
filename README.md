@@ -41,9 +41,25 @@ fallos y con el mismo rendimiento. *God of War II* compila, pero todavía no se 
 Medir otras zonas, probar *God of War II*, ampliar el perfil PGO y recortar el coste que queda. Todas
 las mejoras salen solas de `android-base/build.sh`.
 
-## Uso
+## Cómo compilarlo e instalarlo (Windows)
 
-Instalación, opciones y controles: la documentación del port original ([README.es.md](README.es.md)).
+Necesitas tu propia copia de *God of War Collection* de PS Vita (**PCSA00126**, la americana, con su licencia),
+[Docker Desktop](https://www.docker.com/products/docker-desktop), unos 12 GB libres y una Switch con *homebrew*.
+
+1. Descarga este repositorio (**Code → Download ZIP**) y descomprímelo.
+2. Arrastra el zip de tu copia sobre **`Compilar (Windows).bat`**, o haz doble clic en él y elígelo.
+3. Espera: unos 12 minutos en el PC de pruebas, más la descarga de las herramientas la primera vez.
+4. Copia la carpeta `switch` de `LISTO_PARA_LA_SD/sd` a la raíz de la tarjeta SD.
+5. En la Switch, mantén **R** al abrir cualquier juego para entrar en el Homebrew Menu y elige **God of War** o
+   **God of War II**. No lo abras desde el Álbum.
+
+No hay que jugar para generar los shaders ni ajustar nada: sale todo de tu copia. No compartas la carpeta resultante,
+porque contiene tu juego. Linux, macOS y opciones avanzadas: [android-base/README.md](android-base/README.md).
+
+**Sin launcher.** Aquí cada juego es un NRO independiente. El launcher del port original no se compila; si lo usas por tu
+cuenta, ten en cuenta que su actualizador descarga las versiones de su autor.
+
+Opciones y controles dentro del juego (**R + Más**): la documentación del port original ([README.es.md](README.es.md)).
 
 Este repositorio **no contiene el juego, sus datos ni binarios**. Necesitas tu propia copia.
 
