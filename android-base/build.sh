@@ -8,7 +8,7 @@ usage() {
 uso:
   build.sh --game <copia.zip|carpeta> [opciones]     compila gow1.nro (y gow2.nro con --gow2)
   build.sh videos <carpeta con .bk2 HD> [--out DIR]  convierte los vídeos HD a mp4 (opcional)
-  build.sh shaders <carpeta con .gxp> [--out DIR]    genera shaders.pak y shaders_dk.pak
+  build.sh shaders <carpeta con .gxp> [--out DIR]    rescate: añade a los .pak los de shaders/miss (el build ya los genera)
 
 opciones:
   --out DIR          salida (por defecto android-base/out)

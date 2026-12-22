@@ -27,7 +27,7 @@ finish() {
 trap finish EXIT
 step() { echo; echo "=== $* ($(date +%H:%M:%S))"; }
 
-step "1/6 juego"
+step "1/7 juego"
 SRC=
 if [ ! -f "$APP/.descifrado" ] || [ ! -f /input/work.bin ]; then
   if [ -e /input/game ]; then SRC=$(python3 -I "$A/scripts/unpack_game.py" /input/game /w/enc); fi
@@ -58,7 +58,7 @@ else
   touch "$APP/.descifrado"
 fi
 
-step "2/6 ELF"
+step "2/7 ELF"
 export PYTHONPATH=$D/recomp/vitarecomp VITARECOMP_KEYS=$P/keys.json VITA_HEADERS_DB=$D/vita-headers/db \
        VITA3K_SRC=$D/vita3k PYTHONIOENCODING=utf-8 PYTHONDONTWRITEBYTECODE=1
 recomp() { python3 -P -m vitarecomp "$@"; }
@@ -73,9 +73,11 @@ decrypt() { # self elf
   echo "$1 -> $2"
 }
 for g in $GAMES; do decrypt $g.self $g.elf; done
+# los shaders salen de los dos ejecutables, se compile gow2 o no
+case " $GAMES " in *" gow2 "*) ;; *) if [ -f "$APP/gow2.self" ]; then decrypt gow2.self gow2.elf; fi ;; esac
 for m in libc libfios2; do decrypt sce_module/$m.suprx $m.elf; done
 
-step "3/6 ARM -> C"
+step "3/7 ARM -> C"
 cp "$A"/plans/*.json "$RC/"
 cd "$RC"
 GEN=$ROOT/gen
@@ -98,7 +100,7 @@ for g in $GAMES; do
   fi
 done
 
-step "4/6 fuentes del port"
+step "4/7 fuentes del port"
 S=$ROOT/build/src; UP=$ROOT/build/up
 mkdir -p "$UP" "$S"/{vitart,arm,gow,nx}
 git -c safe.directory='*' -C "$D/port" archive HEAD runtime/vitart runtime/arm games/gow | tar -x -C "$UP"
@@ -115,7 +117,7 @@ cp "$UP"/games/gow/*.cpp "$S/gow/"
 cp -r /repo/platform/nx/. "$S/nx/"
 for f in build.sh compile_mods.sh; do tr -d '\r' < "$A/scripts/$f" > "$ROOT/scripts/$f"; done
 
-step "5/6 módulos del juego (PGO: $PGO, LTO: ${LTO:-0})"
+step "5/7 módulos del juego (PGO: $PGO, LTO: ${LTO:-0})"
 BASE=-O3; if [ "${LTO:-0}" = 1 ]; then BASE="$BASE -flto"; fi
 PERF_MODS="libc libfios2"; OTHER_MODS=
 for g in $GAMES; do if [ $g = gow1 ]; then PERF_MODS="$PERF_MODS gow1"; else OTHER_MODS="$OTHER_MODS $g"; fi; done
@@ -167,7 +169,7 @@ if [ -n "$OTHER_MODS" ]; then # God of War II: sin las opciones de rendimiento; 
   mods "$OOPT" "$OPROF" $OTHER_MODS
 fi
 
-step "6/6 enlazar"
+step "6/7 enlazar"
 for g in $GAMES; do
   GAME=$g VITART=$D/port VULKAN_INCLUDE=$D/vulkan NVK_STUB=$A/nvk_stub.c bash "$ROOT/scripts/build.sh" > "$P/link.log" 2>&1 \
     || { grep -E 'ERRO|error|undefined' "$P/link.log" | head -30; exit 1; }
@@ -182,6 +184,14 @@ for g in $GAMES; do
   cp "$ROOT/build/$g.elf" "/out/$g.elf"
 done
 
+step "7/7 shaders"
+T0=$SECONDS
+ELFS=()
+for g in gow1 gow2; do if [ -f "$RC/elf/$g.elf" ]; then ELFS+=("$RC/elf/$g.elf"); fi; done
+python3 -I "$A/scripts/extract_shaders.py" /w/gxp "${ELFS[@]}" --system "$APP/System.psarc"
+tr -d '\r' < "$A/scripts/shaders.sh" | bash -s -- /w/gxp
+echo "shaders: $((SECONDS - T0)) s"
+
 step listo
 ls -l "$SD"/*.nro
-echo "Copia el contenido de out/sd/ a la raíz de la SD (ver README: faltan shaders/)."
+echo "Copia el contenido de out/sd/ a la raíz de la SD."

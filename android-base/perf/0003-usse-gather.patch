@@ -1,0 +1,13 @@
+diff --git a/vitarecomp/vitarecomp/usse/translate.py b/vitarecomp/vitarecomp/usse/translate.py
+index 2991905..56f6b37 100644
+--- a/vitarecomp/vitarecomp/usse/translate.py
++++ b/vitarecomp/vitarecomp/usse/translate.py
+@@ -273,7 +273,7 @@ class Translator:
+         size = b.emit(S.OpConvertSToF, self.v2, b.emit(S.OpImageQuerySizeLod, v2i, raw, b.const(self.i32, 0)))
+         uv = []
+         for c in range(2):
+-            t = b.emit(S.OpFSub, self.f32, b.emit(S.OpFMul, self.f32, (cx, cy)[c], b.emit(S.OpCompositeExtract, self.f32, size, c)),
++            t = b.emit(S.OpFSub, self.f32, b.emit(S.OpFMul, self.f32, cs[c], b.emit(S.OpCompositeExtract, self.f32, size, c)),
+                        self.const(0.5))
+             uv.append(b.emit(S.OpFSub, self.f32, t, self.ext(GLSL_FLOOR, t)))
+         u, v = uv
