@@ -1,0 +1,56 @@
+# Rendimiento: lo investigado, lo medido y lo que falta
+
+Para no repetir investigaciones. God of War (Vita), Switch portátil, CPU 1020 MHz, combate contra la primera
+Hydra. Cada versión se midió en una sola partida: las cifras orientan, no son exactas.
+
+## Resultados (momentos pesados)
+
+| Versión | FPS media | p10 | `main` ms/fotograma |
+|---|---|---|---|
+| Port del autor | ~39-42 | — | — |
+| + PGO | ~46 (otra partida) | 35 | ~19 |
+| + LTO | 42,2 | 35,8 | 20,9 |
+| + despacho indirecto por tabla | 46,3 | 38,9 | 19,1 |
+| + cambios 2, 3, 4, 6 del recompilador y perfil PGO nuevo | **53,4** | **49,2** | **15,8** |
+
+La última fila cambia código y perfil a la vez: no se sabe cuánto aporta cada uno.
+
+Reparto en esa versión (ms de CPU por fotograma): `main` 15,8 · `Render` 10,7 · `copia dk` 8,4 ·
+audio 5,5 · partículas 5,2. El fotograma dura ~18,8 ms: **quedan ~3 ms en que `main` espera**.
+
+## Qué sirvió
+
+- PGO de los módulos recompilados (cada uno graba su perfil).
+- `Particle Thread` en el núcleo 2 con prioridad `0x2A` (`data/tuning.txt`).
+- Precarga de `shaders.pak` y quitar el diagnóstico periódico de imagen (paradas de ~9 s y ~6 s).
+- `arc_dispatch` por tabla (antes: búsqueda binaria copiada dentro de cientos de funciones).
+- Recompilador: registros S directos, NEON f32 con intrínsecos, guardar/releer solo lo vivo alrededor de
+  llamadas y registros D en variables locales. **Todavía no están en este repositorio.**
+
+## Qué no sirvió o quedó apagado
+
+- LTO: sin diferencia apreciable.
+- `Particle Thread` en el núcleo 1: peor (~29 frente a ~36 FPS).
+- `copia dk` en el 4.º núcleo: sin diferencia (43,5 frente a 42,6).
+- Candado del renderizador deko3d (`g_lock`): se midió la espera y es casi cero. Descartado.
+- FPCR con FZ+DN: no da los mismos resultados bit a bit (denormales). Apagado.
+- Imports sin `host_import`: no se pudo validar en PC. Apagado; ganancia estimada 1-2 %.
+- 39 bits y forwarder de 4 núcleos: ninguna diferencia medida por sí solos.
+
+## Trampas
+
+- PGO: el perfil depende de la ruta del C generado y de los números de línea. Cambiar una función la deja sin perfil.
+- PGO: instrumentar solo los módulos del juego. Instrumentar el runtime deja la pantalla en negro.
+- PGO: enlazar los módulos instrumentados con `ld -r`. Con `gcc -r` cada módulo lleva su libgcov privada y el
+  comando `gcov` dice que grabó sin escribir nada.
+- PGO: crear antes en la SD `switch/gow-nx/pgo/obj_gow1` y `pgo/modobj/{gow1,libc,libfios2}`; libgcov no las crea.
+- El C generado lleva un parche de dt que el generador no aplica solo.
+- El muestreador del port (`VITART_NX_PROF`) pausa hilos cada 4 ms: sirve para diagnosticar, no para medir FPS.
+- Varias pilas del muestreador salen mal reconstruidas: confirmar con un contador antes de arreglar nada.
+
+## Siguiente, por orden
+
+1. Averiguar qué hilo despierta a `main` (`sceKernelWaitEventFlag`) y cuánto tarda. Sin medir esto, no mover hilos.
+2. Según lo que salga: solapar ese trabajo con el fotograma siguiente o llevarlo a un núcleo libre.
+3. Bajar más `main`: imports directos (validándolos) y las funciones calientes (`81118b58`, matrices `8110e65c`).
+4. Medir los picos, no la media: para 60 estables hace falta que el peor 1 % quepa en 16,7 ms.
