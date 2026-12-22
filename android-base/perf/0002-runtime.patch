@@ -441,6 +441,256 @@ index d16d1da..42ab9cf 100644
      if (auto pt = file_patch(arg(ctx, 0), &pos)) {
          const int n = patched_read(fd, *pt, arg(ctx, 1), arg(ctx, 2), off);
          return ret(ctx, n < 0 ? SCE_ERROR_ERRNO_EBADF : (uint32_t)n);
+diff --git a/runtime/vitart/hle_ngs.cpp b/runtime/vitart/hle_ngs.cpp
+index aac8405..7176e18 100644
+--- a/runtime/vitart/hle_ngs.cpp
++++ b/runtime/vitart/hle_ngs.cpp
+@@ -11,6 +11,12 @@
+ // reabastecer o streaming; a reamostragem é linear; os busses somam as entradas e repassam (reverb e
+ // compressor ainda passam sem efeito: o reverb não devolve nada, o compressor repassa). Layouts dos
+ // parâmetros e estados: vita-headers (ngs.h) e medidas no próprio jogo.
++#ifdef __SWITCH__
++extern "C" { extern volatile unsigned int arc_hot_flags; } // nx_platform.cpp; bit 16 = versoes rapidas do som ("opt audio")
++#define NGS_FAST() ((arc_hot_flags & 16u) != 0)
++#else
++#define NGS_FAST() false
++#endif
+ #include "vitart.h"
+ 
+ #include <libatrac9.h>
+@@ -647,6 +653,68 @@ inline float cubic(float p0, float p1, float p2, float p3, float t) {
+     return p1 + 0.5f * t * (p2 - p0 + t * (2.f * p0 - 5.f * p1 + 4.f * p2 - p3 + t * (3.f * (p1 - p2) + p3 - p0)));
+ }
+ 
++// >>> NGS_FAST_A (as mesmas contas das funcoes originais, com os parametros lidos uma vez por grao)
++// envelope_gain para um grao inteiro: g[i] recebe o que a chamada i devolveria.
++void envelope_block(Voice &v, double dt_ms, float *g, int n) {
++    if (!has_envelope(v)) {
++        for (int i = 0; i < n; i++) g[i] = 1.f;
++        return;
++    }
++    if (v.releasing) {
++        for (int i = 0; i < n; i++) g[i] = envelope_gain(v, dt_ms);
++        return;
++    }
++    const uint32_t q = v.params[1];
++    const uint32_t np = std::min(rd32(q + 60), 4u);
++    double d[4] = {};
++    float lv[4] = {};
++    uint32_t cv[4] = {};
++    for (uint32_t i = 0; i < np; i++) d[i] = (double)rd32(q + 8 + 12 * i), lv[i] = rdf(q + 8 + 12 * i + 4), cv[i] = rd32(q + 8 + 12 * i + 8);
++    float level = 1.f;
++    for (int k = 0; k < n; k++) {
++        double t = v.env_ms;
++        v.env_ms += dt_ms;
++        level = np ? lv[0] : 1.f;
++        uint32_t i = 0;
++        for (; i + 1 < np; i++) {
++            const float a = lv[i], b = lv[i + 1];
++            if (t < d[i]) {
++                float f = d[i] > 0 ? (float)(t / d[i]) : 1.f;
++                if (cv[i] == 1) f = b > a ? f * (2.f - f) : f * f;
++                level = a + (b - a) * f;
++                break;
++            }
++            t -= d[i];
++            level = b;
++        }
++        g[k] = level;
++        if (i + 1 >= np) { // passou do ultimo ponto: o nivel nao muda mais
++            for (k++; k < n; k++) v.env_ms += dt_ms, g[k] = level;
++        }
++    }
++    v.env_level = level;
++}
++// O laco de render_source quando ja ha PCM decodificado para o grao inteiro (sem checar a cada amostra).
++void resample_block(Voice &v, double rate, const float *g, int n) {
++    const float *pcm = v.pcm.data();
++    float *__restrict out = v.out.data();
++    const size_t base = v.pcm_read;
++    double frac = v.frac;
++    for (int i = 0; i < n; i++) {
++        const size_t idx = (size_t)frac, at = base + idx;
++        const float t = (float)(frac - (double)idx);
++        const float *a = pcm + at * 2, *a0 = at > 0 ? a - 2 : a;
++        if (t == 0.f) out[2 * i] = a[0] * g[i], out[2 * i + 1] = a[1] * g[i];
++        else {
++            out[2 * i] = cubic(a0[0], a[0], a[2], a[4], t) * g[i];
++            out[2 * i + 1] = cubic(a0[1], a[1], a[3], a[5], t) * g[i];
++        }
++        frac += rate;
++    }
++    v.frac = frac;
++}
++// <<< NGS_FAST_A
++
+ // Um grão de saída da fonte (estéreo float em v.out). Devolve true quando a voz terminou.
+ bool render_source(arc_ctx *ctx, std::unique_lock<std::mutex> &lock, Voice &v) {
+     const int G = g_granularity;
+@@ -654,7 +722,19 @@ bool render_source(arc_ctx *ctx, std::unique_lock<std::mutex> &lock, Voice &v) {
+     v.has_out = true;
+     const double rate = play_rate(v);
+     auto avail = [&] { return (v.pcm.size() / 2) - v.pcm_read; };
+-    for (int i = 0; i < G; i++) {
++    int feito = 0;
++    if (NGS_FAST() && G <= 2048) {
++        const size_t precisa = (size_t)(v.frac + rate * G) + 4;
++        while (!v.src_done && avail() < precisa)
++            if (!decode_more(ctx, lock, v)) v.src_done = true;
++        if (avail() >= precisa) {
++            float g[2048];
++            envelope_block(v, 1000.0 / g_rate, g, G);
++            resample_block(v, rate, g, G);
++            feito = G;
++        }
++    }
++    for (int i = feito; i < G; i++) {
+         const size_t idx = (size_t)v.frac;
+         while (!v.src_done && avail() < idx + 3) {
+             if (!decode_more(ctx, lock, v)) v.src_done = true;
+@@ -712,6 +792,64 @@ float mb_gain(float mb) { return std::pow(10.f, mb / 2000.f); } // milibéis ->
+ // Reverb do bus (módulo 1, SceNgsReverbParams id 0x01015CE7/0x01025CE7): fRoom +8, fRoomHF +12,
+ // fDecayTime +16, fDecayHFRatio +20, fReflections +24, fReflectionsDelay +28, fReverb +32,
+ // fReverbDelay +36, fDryMB +72. Entrada em b.in, saída em b.out.
++// >>> NGS_FAST_B
++// Miolo do run_reverb por blocos: cada pente e cada passa-tudo percorre o grao inteiro, sem resto de divisao por
++// amostra. O pre-atraso (0,5 s) e maior que o maior atraso (0,4 s) + 1 grao, entao escrever o grao antes nao muda nada.
++void reverb_block(Voice &b, Reverb &r, int G, float hf_in, size_t prelen, size_t d_early, size_t d_late, float damp,
++                  const float (&fbk)[2][Reverb::kCombs], float late, float early, float dry) {
++    static thread_local std::vector<float> tmp;
++    tmp.assign((size_t)G * 2, 0.f);
++    float *in = tmp.data(), *acc = in + G;
++    const size_t pw0 = r.pw;
++    size_t pw = pw0;
++    for (int i = 0; i < G; i++) {
++        for (int c = 0; c < 2; c++) {
++            r.hf_state[c] += hf_in * (b.in[2 * i + c] - r.hf_state[c]);
++            r.pre[2 * pw + c] = r.hf_state[c];
++        }
++        if (++pw == prelen) pw = 0;
++    }
++    r.pw = pw;
++    for (int c = 0; c < 2; c++) {
++        size_t pl = (pw0 + prelen - d_late) % prelen, pe = (pw0 + prelen - d_early) % prelen;
++        for (int i = 0; i < G; i++) {
++            in[i] = r.pre[2 * pl + c] * 0.015f, acc[i] = 0.f;
++            if (++pl == prelen) pl = 0;
++        }
++        for (int k = 0; k < Reverb::kCombs; k++) {
++            float *buf = r.comb[c][k].data();
++            const size_t len = r.comb[c][k].size();
++            size_t ix = r.ci[c][k];
++            float ds = r.damp_state[c][k];
++            const float fb = fbk[c][k];
++            for (int i = 0; i < G; i++) {
++                const float y = buf[ix];
++                ds = y * (1.f - damp) + ds * damp;
++                buf[ix] = in[i] + ds * fb;
++                if (++ix == len) ix = 0;
++                acc[i] += y;
++            }
++            r.damp_state[c][k] = ds, r.ci[c][k] = ix;
++        }
++        for (int k = 0; k < Reverb::kAll; k++) {
++            float *buf = r.ap[c][k].data();
++            const size_t len = r.ap[c][k].size();
++            size_t ix = r.ai[c][k];
++            for (int i = 0; i < G; i++) {
++                const float bo = buf[ix];
++                buf[ix] = acc[i] + bo * 0.5f;
++                acc[i] = bo - acc[i];
++                if (++ix == len) ix = 0;
++            }
++            r.ai[c][k] = ix;
++        }
++        for (int i = 0; i < G; i++) {
++            b.out[2 * i + c] = acc[i] * 3.f * late + r.pre[2 * pe + c] * early * 0.5f + b.in[2 * i + c] * dry;
++            if (++pe == prelen) pe = 0;
++        }
++    }
++}
++// <<< NGS_FAST_B
+ void run_reverb(Voice &b) {
+     const int G = g_granularity;
+     const uint32_t q = b.params[1];
+@@ -735,6 +873,8 @@ void run_reverb(Voice &b) {
+     for (int c = 0; c < 2; c++)
+         for (int k = 0; k < Reverb::kCombs; k++)
+             fbk[c][k] = std::pow(10.f, -3.f * (float)r.comb[c][k].size() / (decay * g_rate));
++    if (NGS_FAST() && std::max(d_early, d_late) + (size_t)G < prelen)
++        return reverb_block(b, r, G, hf_in, prelen, d_early, d_late, damp, fbk, late, early, dry);
+     for (int i = 0; i < G; i++) {
+         for (int c = 0; c < 2; c++) {
+             float x = b.in[2 * i + c];
+@@ -799,6 +939,7 @@ void run_compressor(Voice &b) {
+     for (int i = 0; i < G; i++) {
+         float lv[2] = {std::fabs(b.in[2 * i]), std::fabs(b.in[2 * i + 1])};
+         if (link) lv[0] = lv[1] = std::max(lv[0], lv[1]);
++        float gr0 = 0.f, gan0 = 1.f;
+         for (int c = 0; c < 2; c++) {
+             float &e = b.comp_env[c];
+             e = lv[c] > e ? att * e + (1 - att) * lv[c] : rel * e + (1 - rel) * lv[c];
+@@ -807,15 +948,34 @@ void run_compressor(Voice &b) {
+                 b.out[2 * i + c] = b.in[2 * i + c] * makeup;
+                 continue;
+             }
++            if (c == 1 && link && NGS_FAST() && b.comp_env[0] == e) { // canais ligados: o mesmo ganho, sem repetir log10 e pow
++                g_comp_reduced += gr0 > 1.f;
++                b.out[2 * i + 1] = b.in[2 * i + 1] * gan0 * makeup;
++                continue;
++            }
+             const float db = 20.f * std::log10(std::max(e, 1e-6f));
+             const float over = db - thr;
+             const float gr = over > 0 ? over * (1.f - 1.f / ratio) : 0.f;
+             g_comp_reduced += gr > 1.f;
+-            b.out[2 * i + c] = b.in[2 * i + c] * std::pow(10.f, -gr / 20.f) * makeup;
++            const float gan = std::pow(10.f, -gr / 20.f);
++            if (c == 0) gr0 = gr, gan0 = gan;
++            b.out[2 * i + c] = b.in[2 * i + c] * gan * makeup;
+         }
+     }
+ }
+ 
++// >>> NGS_FAST_C
++void mix_block(float *__restrict in, const float *__restrict out, const float (&a)[2][2], const float (&m)[2][2], float inv, int G) {
++    const float a00 = a[0][0], a01 = a[0][1], a10 = a[1][0], a11 = a[1][1];
++    const float e00 = m[0][0] - a00, e01 = m[0][1] - a01, e10 = m[1][0] - a10, e11 = m[1][1] - a11;
++    for (int k = 0; k < G; k++) {
++        const float t = (float)(k + 1) * inv, l = out[2 * k], r = out[2 * k + 1];
++        const float m00 = a00 + e00 * t, m01 = a01 + e01 * t, m10 = a10 + e10 * t, m11 = a11 + e11 * t;
++        in[2 * k] += l * m00 + r * m10;
++        in[2 * k + 1] += l * m01 + r * m11;
++    }
++}
++// <<< NGS_FAST_C
+ void mix_into(Voice &dst, const Voice &src, Patch &p) {
+     const int G = g_granularity;
+     if (dst.in.size() != (size_t)G * 2) dst.in.assign((size_t)G * 2, 0.f);
+@@ -826,6 +986,15 @@ void mix_into(Voice &dst, const Voice &src, Patch &p) {
+     for (int i = 0; i < 2; i++)
+         for (int j = 0; j < 2; j++) a[i][j] = p.prev_valid ? p.prev[i][j] : 0.f;
+     const float inv = 1.f / G;
++    if (NGS_FAST()) {
++        bool mudo = true;
++        for (int i = 0; i < 2; i++)
++            for (int j = 0; j < 2; j++) mudo = mudo && a[i][j] == 0.f && m[i][j] == 0.f;
++        if (!mudo) mix_block(dst.in.data(), src.out.data(), a, m, inv, G);
++        std::memcpy(p.prev, m, sizeof m);
++        p.prev_valid = true;
++        return;
++    }
+     for (int k = 0; k < G; k++) {
+         const float t = (k + 1) * inv, l = src.out[2 * k], r = src.out[2 * k + 1];
+         const float m00 = a[0][0] + (m[0][0] - a[0][0]) * t, m01 = a[0][1] + (m[0][1] - a[0][1]) * t;
+@@ -1203,7 +1372,7 @@ VT_HLE(sceNgsSystemUpdate) {
+     voices.clear();
+     for (auto &[h, v] : g_voices) {
+         v->has_out = false;
+-        v->in.assign((size_t)G * 2, 0.f);
++        if (!NGS_FAST() || !is_source(*v)) v->in.assign((size_t)G * 2, 0.f); // as fontes nao tem entrada
+         voices.push_back(v);
+     }
+     // 1. Fontes ativas: decodificam um grão (callbacks com o mutex solto).
 diff --git a/runtime/vitart/input_map.cpp b/runtime/vitart/input_map.cpp
 index b458712..c53ad8e 100644
 --- a/runtime/vitart/input_map.cpp
