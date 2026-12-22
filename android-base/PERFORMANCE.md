@@ -1,9 +1,26 @@
 # Rendimiento: lo investigado, lo medido y lo que falta
 
 Para no repetir investigaciones. God of War (Vita), Switch portátil, CPU 1020 MHz, combate contra la primera
-Hydra. Cada versión se midió en una sola partida: las cifras orientan, no son exactas.
+Hydra en el barco. **Una sola consola y pocas partidas: las cifras orientan, no son exactas.** Entre tandas vecinas
+hay ±5 FPS de ruido por la escena; con este método no se distinguen mejoras de menos de ~2-3 FPS.
 
-## Resultados (momentos pesados)
+Estas medidas se tomaron con binarios del árbol de trabajo. El NRO que sale de este repositorio desde un clon limpio
+**todavía no se ha probado en consola**.
+
+## Dónde estamos (22-dic)
+
+| Mismo criterio de medida, combate | FPS media | p10 |
+|---|---|---|
+| Primera medición nuestra | 34,8 | 28,9 |
+| Con todo lo de abajo encendido (VSync desactivado) | 62,7 | 56,7 |
+
+El port del autor daba ~39-42 FPS según su propio registro: **falta medirlo en el mismo tramo** antes de compararlo.
+
+Con **VSync activado + Frame rate Máximo** (menú R + Más) la pantalla marca el paso: 115 s de combate en el barco,
+6899 fotogramas, **59,2 FPS**, ~1,3 % de refrescos repetidos y 87 % de los segundos sin saltos (memoria a 1600 MHz
+en esa partida). No son 60 estables: los segundos malos se concentran en pocos tramos y faltan otras zonas.
+
+## Historia de versiones (momentos pesados, VSync desactivado)
 
 | Versión | FPS media | p10 | `main` ms/fotograma |
 |---|---|---|---|
@@ -13,29 +30,93 @@ Hydra. Cada versión se midió en una sola partida: las cifras orientan, no son 
 | + despacho indirecto por tabla | 46,3 | 38,9 | 19,1 |
 | + cambios 2, 3, 4, 6 del recompilador y perfil PGO nuevo | **53,4** | **49,2** | **15,8** |
 
-La última fila cambia código y perfil a la vez: no se sabe cuánto aporta cada uno.
+La última fila cambia código y perfil a la vez: no se sabe cuánto aporta cada uno. Reparto en esa versión (ms de CPU
+por fotograma): `main` 15,8 · `Render` 10,7 · `copia dk` 8,4 · audio 5,5 · partículas 5,2.
 
-Reparto en esa versión (ms de CPU por fotograma): `main` 15,8 · `Render` 10,7 · `copia dk` 8,4 ·
-audio 5,5 · partículas 5,2. El fotograma dura ~18,8 ms: **quedan ~3 ms en que `main` espera**.
-
-## Qué sirvió
+## Qué sirvió (todo activado al compilar)
 
 - PGO de los módulos recompilados (cada uno graba su perfil).
-- `Particle Thread` en el núcleo 2 con prioridad `0x2A` (`data/tuning.txt`).
+- `Particle Thread` en el núcleo 2 con prioridad `0x2A`. Ya es el valor por defecto; `data/tuning.txt` puede cambiarlo.
 - Precarga de `shaders.pak` y quitar el diagnóstico periódico de imagen (paradas de ~9 s y ~6 s).
 - `arc_dispatch` por tabla (antes: búsqueda binaria copiada dentro de cientos de funciones).
 - Recompilador: registros S directos, NEON f32 con intrínsecos, guardar/releer solo lo vivo alrededor de
   llamadas y registros D en variables locales (`perf/0001-vitarecomp.patch`).
+- Funciones a mano (partículas `81118b58` y NEON), `opt part` y `opt neon`: ver abajo.
+- **Cola de copia** (`opt cola`): un solo aviso por sueño. Ver abajo.
+- **Audio** (`opt audio`): `audio_out_thread` de 26,0 a 21,4 % de un núcleo (-18 %; 85 y 87 s en el barco), FPS igual
+  (67,8 / 67,4) y sin fallos de sonido según quien jugaba. En la prueba de PC da lo mismo bit a bit sin FMA; si gcc
+  funde multiplicación y suma, como puede pasar en la Switch, el reverb difiere como mucho en 3,6e-07.
+- **VSync activado + Frame rate Máximo**: valor por defecto solo si no existe `vitart_options.ini`. El launcher, si
+  guarda opciones antes, escribe las suyas (30 FPS) y se respetan.
+- **Búsqueda del vídeo**: el tirón al arrancar vídeos era `hbink_find` recorriendo 1 GB (~2 s de un núcleo); con el
+  primer arreglo, de 17 a ~3 saltos, pero tardaba ~10 s en encontrar el vídeo. La versión incluida (busca cerca del
+  anterior cada 100 ms y barre todo solo al final, a trozos) **no está medida en consola**.
+- `main` consultaba el `.ini` de controles en la SD cada 500 ms (~1,5 ms cada vez). Con el bit de `opt cola` ya no
+  (cambiar el archivo exige reiniciar). No se midió por separado.
+
+### Funciones a mano, fotograma a fotograma en el barco
+
+| | apagadas | encendidas |
+|---|---|---|
+| a tiempo (<=16,9 ms) | 67 % | 77 % |
+| FPS media | 61,1 | 63,2 |
+| p95 / p99 ms | 20,5 / 23,4 | 19,9 / 23,0 |
+
+Favorecen en 4 de 6 parejas; `main` por fotograma no baja (13,6 frente a 13,1). Sin fallos visibles.
+
+### Cola de copia
+
+El muestreador encontró un 25,5 % de las muestras de `Render` (~4 ms por fotograma) bloqueadas en el mutex de
+`cq_wake`: `copia dk` perdía el núcleo 2 con el candado cogido. Ahora solo el primer aviso de cada sueño toma el mutex.
+Dos pruebas juntas, 134 y 138 s de combate:
+
+| | antes | ahora |
+|---|---|---|
+| p99 ms | 23,2 | 21,0 |
+| fotogramas > 20 ms | 5,0 % | 2,7 % |
+| fotogramas > 25 ms | 0,45 % | 0,05 % |
+| `copia dk`, % de un núcleo | ~49 | ~35 |
+| FPS media | 64,5 | 66,0 |
 
 ## Qué no sirvió o quedó apagado
 
+- **Memoria a 1600 MHz** (CPU 1020, misma pelea, ~95 s por lado): sin diferencia. 65,9 → 66,1 FPS; `main` 12,9 → 12,6 ms
+  y en el tercio más cargado 13,7 → 14,2. La RAM no es el freno.
+- **4.º núcleo** (forwarder de 4 núcleos): nada demostrado.
+
+  | En el 4.º núcleo | FPS normal → movido | segundos pesados por lado |
+  |---|---|---|
+  | audio | 53,1 → 54,3 | ~30 |
+  | `copia dk` | 53,0 → 55,0 | 36 |
+  | los dos | 53,8 → 53,1 | 72 / 29 |
+  | partículas (0x2A) | **55,4 → 51,1** (p10 52,5 → 45,5) | 39 / 62 |
+
+  Lo de audio y `copia dk` es ruido; partículas es peor en todas las parejas.
+- **LEvent para despertar a `copia dk`**: la prueba en PC pasaba y en consola daba 24 FPS fijos (fotograma de 41,6 ms),
+  también con una espera real en `cq_sync`. Se perdían avisos, sin saber por qué. Sustituido por mutex y condvar.
 - LTO: sin diferencia apreciable.
+- `-O2` y quitar `-fprofile-partial-training` (mirado en PC): descartados.
 - `Particle Thread` en el núcleo 1: peor (~29 frente a ~36 FPS).
-- `copia dk` en el 4.º núcleo: sin diferencia (43,5 frente a 42,6).
-- Candado del renderizador deko3d (`g_lock`): se midió la espera y es casi cero. Descartado.
+- `Particle Thread` con prioridad `0x28` (3 min, VSync desactivado): 62,1 → 63,6 FPS, 8 de 11 parejas, p99 igual. No
+  concluye; se queda `0x2A`.
+- Cachés de `Render` (`opt render`): 63,4 → 64,0 FPS, 7 de 11, sin fallos gráficos. No concluye; apagadas.
 - FPCR con FZ+DN: no da los mismos resultados bit a bit (denormales). Apagado.
 - Imports sin `host_import`: no se pudo validar en PC. Apagado; ganancia estimada 1-2 %.
 - 39 bits y forwarder de 4 núcleos: ninguna diferencia medida por sí solos.
+- VSync + Frame rate "60": usa el limitador del runtime, que no recupera tras un fotograma tarde (peor, simulado).
+
+## Errores de método (para no repetirlos)
+
+- El bloqueo de la cola se vio una noche y se **descartó midiendo otro candado** (`g_lock`, con espera casi cero). El
+  bueno era el mutex de `cq_wake`.
+- Una prueba en PC con la primitiva emulada (LEvent) dio por bueno algo que en consola fallaba. `perf/tests` usa las
+  primitivas reales, y aun así no prueba el planificador de la Switch.
+- Todo se midió con VSync desactivado hasta el final; el modo con VSync cambia qué significa "60 estables".
+- Una sola tanda no basta: un cambio por vez, en la misma partida, y repetir lo que salga por debajo de ~2-3 FPS.
+- Las muestras de `main` en lecturas de memoria (54,7 %) hicieron pensar que el límite era la RAM; subirla a 1600 no
+  cambió nada. El muestreo por pausa puede tener sesgo.
+- El primer script de las funciones a mano no ejecutaba la redirección: desde cero habrían quedado inertes sin error.
+  `build.sh` ahora comprueba que estén en el ELF.
 
 ## Trampas
 
@@ -47,67 +128,24 @@ audio 5,5 · partículas 5,2. El fotograma dura ~18,8 ms: **quedan ~3 ms en que 
 - El C generado lleva un parche de dt que el generador no aplica solo.
 - El muestreador del port (`VITART_NX_PROF`) pausa hilos cada 4 ms: sirve para diagnosticar, no para medir FPS.
 - Varias pilas del muestreador salen mal reconstruidas: confirmar con un contador antes de arreglar nada.
+- `svcSleepThread(0)` solo cede a hilos de la misma prioridad.
 
-## A qué espera `main` (medido el 22-dic, en combate a 53-58 FPS)
+## Dónde gasta el tiempo cada hilo
 
-| Espera | ms por fotograma |
-|---|---|
-| `Particle Thread Done Event` (partículas) | ~0,5-1,7 |
-| `Render Done` | ~0,1 (sube a 4-7 en otros tramos) |
+Muestreo solo en combate, con las funciones a mano:
 
-El resto hasta los ~3 ms no sale de event flags: sin identificar. El despertar tarda 0,01 ms (no es el problema).
+- `main` (24 % parado): 94 % código recompilado, perfil muy plano: las 5 mayores suman el 19 % y las 16 mayores el 40 %.
+- `Particle Thread` (68 % parado): la función a mano 35 % y su auxiliar 12,5 %.
+- `Render` (64 % parado): `vk_draw_impl` 16 %, búsquedas `std::map` por cadena 2,9 %, `find_binding` 2,7 %.
 
-Núcleo 2, ms de CPU por fotograma: `copia dk` 8,4 + audio 5,5 + partículas 5,2 = **19,1**, más que los 16,7 de
-60 FPS. Es el candidato para usar el 4.º núcleo (mover audio o `copia dk`), que antes no cambió nada porque el
-límite era `main`. **Sin probar en estas condiciones.**
-
-Primer A/B con el audio en el 4.º núcleo (barco e Hydra, ~30 s pesados por lado): 54,3 frente a 53,1 FPS.
-Dentro del ruido: no concluye nada.
-
-### 4.º núcleo con `main` ya en presupuesto (22-dic): sin mejora demostrada
-
-| En el 4.º núcleo | FPS normal → movido | segundos pesados por lado |
-|---|---|---|
-| audio | 53,1 → 54,3 | ~30 |
-| `copia dk` | 53,0 → 55,0 | 36 |
-| los dos | 53,8 → 53,1 | 72 / 29 |
-
-Es ruido: no se deja ninguno por defecto. La hipótesis de que el núcleo 2 (19 ms de trabajo) limita los 60
-no se ha confirmado.
-
-`Particle Thread` en el 4.º núcleo (prioridad 0x2A): **peor**, 55,4 → 51,1 FPS (p10 52,5 → 45,5; 39 / 62 s
-pesados, peor en todas las parejas). Descartado. Las esperas de `main` en combate: partículas 1,4 ms,
-`Render` 0,8 ms y ~0,9 ms sin identificar, por fotograma.
-
-## Dónde gasta el tiempo cada hilo (muestreador, antes de los cambios 2, 3, 4 y 6; sesión entera)
-
-- `main` activo: 95 % código recompilado del juego, 2,9 % funciones del sistema, 1,6 % libc. Los atajos en las
-  funciones del sistema o los imports directos no pueden dar a `main` más de ~3 %.
-- Perfil de `main` plano: la función mayor es el 5,3 % (`8110e65c`, matrices). Con `810b31ce` y `810b354e` (NEON)
-  suman el 12,4 %.
-- Hilo de partículas (`81117160`): lo domina una sola función, `81118b58`, el 18,5 % de las instrucciones del
-  juego en el perfil PGO viejo. `main` espera a este hilo 1,4 ms por fotograma.
-- `Render` activo: 38 % funciones del sistema, 28 % juego, 17 % renderizador. Hay búsquedas en mapas (3,8 %) y
-  `content_hash` (2,5 %) evitables.
-
-## Funciones a mano (partículas 81118b58 y NEON), medido fotograma a fotograma en el barco (22-dic)
-
-| | apagadas | encendidas |
-|---|---|---|
-| a tiempo (<=16,9 ms) | 67 % | 77 % |
-| FPS media | 61,1 | 63,2 |
-| p95 / p99 ms | 20,5 / 23,4 | 19,9 / 23,0 |
-
-Favorecen en 4 de 6 parejas; `main` por fotograma no baja (13,6 frente a 13,1). Sin fallos visibles.
-Fotogramas lentos: no hay un pico periódico; son tramos en los que todos los hilos cuestan más (`main` +2,9 ms).
-
-La medición de esperas (líneas `evwait` en el log) fue un diagnóstico temporal y **no está en el build**: se
-anotaba en `evf_wait` (`hle_kernel.cpp`) el tiempo por hilo, evento y quién lo despertaba.
+`main` no espera nunca al candado del audio (NGS). La espera por `Particle Thread Done Event` era de ~0,5-1,7 ms por
+fotograma y la de `Render Done` ~0,1 (4-7 en otros tramos), medidas antes de la cola nueva con un diagnóstico temporal
+que no está en el build.
 
 ## Siguiente, por orden
 
-1. A/B en consola de las cachés de `Render` (`opt render=1`).
-2. Grabar un perfil nuevo que cubra más zonas.
-3. A/B sin recompilar: `set Particle Thread=2,0x28`.
-4. Abaratar `Render` (mapas, `content_hash`) para recortar la espera de `Render Done` (0,8 ms).
-5. Medir los picos, no la media: para 60 estables el peor 1 % tiene que caber en 16,7 ms.
+1. Probar en consola el NRO salido de un clon limpio, incluida la búsqueda del vídeo.
+2. Medir el port del autor en el mismo tramo, y otras zonas del juego.
+3. Recortar un ~6 % más de coste (simulado: de 1,2 a 0,4 % de refrescos repetidos) y mirar los segundos con 4-11 saltos.
+4. `wait_frame` (`hle_sys.cpp`) reinicia el plazo tras un fotograma tarde: arreglarlo daría ~+0,5 FPS (simulado).
+5. Grabar un perfil PGO que cubra más zonas.

@@ -10,11 +10,12 @@ Pulir el funcionamiento y el rendimiento del port hasta llegar a **60 FPS establ
 
 ## Estado
 
-**El objetivo todavía no se ha alcanzado.** En el combate contra la Hydra (*God of War*) se partió de ~39-42 FPS de
-media; con todas las mejoras, la última medición comparable da ~53 (p10 ~49). El hilo principal del juego gasta
-~16 ms por fotograma, al límite de los 16,7 ms de 60 FPS.
+**El objetivo todavía no se ha alcanzado.** En el combate contra la Hydra (*God of War*), con VSync desactivado, se
+pasó de 34,8 FPS de media en la primera medición a 62,7; con VSync activado + Frame rate Máximo, 59,2 FPS y ~1,3 % de
+refrescos repetidos. No son 60 estables y solo se ha medido esa zona.
 
-Las mediciones son de pocas partidas en una sola consola: tómalas como orientación.
+Las mediciones son de pocas partidas en una sola consola, y el NRO compilado desde este repositorio todavía no se ha
+probado en ella: tómalas como orientación.
 
 | Cambio | Efecto medido |
 |---|---|
@@ -23,19 +24,21 @@ Las mediciones son de pocas partidas en una sola consola: tómalas como orientac
 | Prioridad de `Particle Thread` | +6 % de FPS y menos caídas |
 | PGO del código recompilado | menos caídas: segundos bajo 30 FPS, de 4 % a 0 % |
 | LTO | sin diferencia apreciable |
+| Cola de copia con un aviso por sueño | p99 de 23,2 a 21,0 ms; fotogramas de más de 20 ms de 5,0 a 2,7 % |
+| Audio rápido | hilo de sonido -18 % de CPU; FPS igual |
 | 4.º núcleo (hilo `copia dk`) | sin diferencia |
 
 ## Qué hay de nuevo aquí
 
-- Recompilador mejorado, funciones calientes reescritas y perfil PGO, aplicados por el build
-  ([android-base/PERFORMANCE.md](android-base/PERFORMANCE.md): 53 FPS de media en la pelea de la Hydra, medido en pocas partidas).
+- Recompilador mejorado, funciones calientes reescritas, cola de copia y audio más baratos y perfil PGO, aplicados por el
+  build ([android-base/PERFORMANCE.md](android-base/PERFORMANCE.md)).
 - Telemetría por red en tiempo real y reparto de hilos ajustable desde el PC (`tools/telemetry/`).
 - Compilación sobre una base pública, sin NVK (solo deko3d): [android-base/README.md](android-base/README.md).
 
 ## Lo que sigue
 
-Medir en consola las cachés de `Render` (incluidas, apagadas) y ampliar el perfil PGO. Las mejoras del recompilador,
-las funciones a mano y el perfil ya salen solos de `android-base/build.sh`.
+Probar en consola el NRO de un clon limpio, medir otras zonas, ampliar el perfil PGO y recortar el coste que queda. Todas
+las mejoras salen solas de `android-base/build.sh`.
 
 ## Uso
 

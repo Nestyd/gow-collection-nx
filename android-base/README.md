@@ -25,35 +25,43 @@ git clone -b perf/switch-mejoras <url-de-este-fork> gow && cd gow/android-base
 ```
 
 Pasos: descifra la capa PFS, descifra los SELF, recompila ARM → C, aplica los parches de `dt` (FPS), monta
-las fuentes del port, compila y enlaza.
+las fuentes del port, compila, enlaza y genera los shaders.
 
 Salida en `android-base/out/`:
 
 ```
 out/sd/switch/gow-nx/
 ├── gow1.nro  (gow2.nro)
+├── shaders/             shaders.pak y shaders_dk.pak, sacados de tu copia
 └── game/PCSA00126/      tu juego descifrado (la segunda vez se reutiliza)
 ```
 
-Copia el contenido de `out/sd/` a la raíz de la SD y añade `shaders/` (ver abajo). Abre el NRO desde el
+Copia el contenido de `out/sd/` a la raíz de la SD. Abre el NRO desde el
 Homebrew Menu en modo *title takeover* (mantén R al abrir un juego), no desde el Álbum. El launcher
 `gow-nx.nro` no se compila aquí (`launcher/build.sh`).
 
 Opciones: `--out DIR`, `--workbin ARCHIVO`, `--jobs N`, `--lto` (sin diferencia medida), `--no-pgo`,
 `--pgo-generate`, `--pgo-use DIR`.
 
-## Shaders (imprescindibles para ver imagen)
+## Shaders: los genera el build
 
-El renderizador lee `shaders/shaders.pak` y `shaders/shaders_dk.pak`, que salen de los programas GXP **del
-juego**. Cuando falta uno, el juego lo guarda en `sdmc:/switch/gow-nx/shaders/miss/`. Copia esa carpeta al PC y:
+No hace falta jugar para obtenerlos. El renderizador lee `shaders/shaders.pak` y `shaders/shaders_dk.pak`, y el
+build los saca de tu copia: los programas GXP están dentro de `gow1.self` y `gow2.self` (bloques gzip) y unos pocos en
+`System.psarc`. Se extraen (`scripts/extract_shaders.py`), se traducen a SPIR-V y DKSH en paralelo y quedan en
+`out/sd/switch/gow-nx/shaders/`, para los dos juegos aunque no pidas `--gow2`. Lo traducido se guarda en `out/cache/`:
+las siguientes compilaciones no lo repiten. El build avisa si el número de programas extraídos no es el esperado y
+deja en `out/cache/shaders_sin_traducir.txt` los que el traductor no sabe convertir: con PCSA00126 son 2 de 10.060, que
+tampoco están en el pack publicado del port. Contra ese pack, los 9.707 programas salen con SPIR-V idéntico (el
+traductor lleva un arreglo, `perf/0003-usse-gather.patch`). En el pack de deko3d algunos DKSH cambian en un byte entre
+compilaciones porque `uam` no es determinista.
+
+Rescate, solo si el log del juego dice `sem spv no cache`: copia `sdmc:/switch/gow-nx/shaders/miss/` al PC y
 
 ```bash
 ./build.sh shaders /ruta/miss
 ```
 
-Deja los dos `.pak` en `out/sd/switch/gow-nx/shaders/` (lo ya traducido queda en `out/cache/`). Cópialos a la
-SD, borra `shaders/miss` y repite hasta que el log no diga `sem spv no cache`. Con un pack incompleto
-*God of War II* se queda en la primera carga. Más detalle (en portugués): [../docs/BUILDING.md](../docs/BUILDING.md).
+Añade esos programas a los dos `.pak`. **Los `.gxp`, SPIR-V, DKSH y `.pak` salen del juego: no los compartas.**
 
 ## Rendimiento: qué se aplica solo
 
@@ -62,14 +70,26 @@ Por defecto `build.sh` genera God of War con todas las mejoras medidas (detalle 
 - recompilador con `perf/0001-vitarecomp.patch` y banderas `ARC_SWORD`, `ARC_NEON_INTRIN`, `ARC_LIVE_SYNC`,
   `ARC_DLOCAL` (`ARC_FAST_IMPORT` y `ARC_FPCR_FZDN` quedan apagadas);
 - cuatro funciones reescritas a mano (`perf/arc_hot.c`), encendidas; `perf/redirect.py` las conecta;
+- cambios del runtime (`perf/0002-runtime.patch`): búsqueda del vídeo, cola de copia y audio rápido; en `platform/nx`,
+  `Particle Thread` en el núcleo 2 con prioridad `0x2A`;
 - el perfil PGO de `perf/profile/` (solo contadores de ejecución, sin código ni datos del juego).
 
-El build **termina con error** si el parche, las funciones a mano o el perfil no encajan (otra versión del juego,
-del recompilador o del compilador). Con `--no-pgo` se compila sin perfil, más lento. God of War II se compila con
-el recompilador original y sin perfil (libc y libfios2 sí llevan las mejoras).
+Sin `data/vitart_options.ini` (primera vez), el juego arranca con **VSync activado y Frame rate Máximo**; si ya existe,
+no se toca.
 
-En vivo, por la telemetría: `opt part=0|1` (partículas), `opt neon=0|1` (matrices y vértices),
-`opt render=0|1` (cachés de `Render`, apagadas: sin probar en consola) y `opt todo=0|1`. ZL + R3 pone una marca.
+El build **termina con error** si un parche no se aplica o si las funciones a mano o el perfil no encajan (otra versión
+del juego, del recompilador o del compilador). Con `--no-pgo` se compila sin perfil, más lento. God of War II se
+compila con el recompilador original y sin perfil (libc y libfios2 sí llevan las mejoras).
+
+En vivo, por la telemetría: `opt part=0|1` (partículas), `opt neon=0|1` (matrices y vértices), `opt cola=0|1` (cola de
+copia), `opt audio=0|1`, todas encendidas; `opt render=0|1` (cachés de `Render`, apagadas: sin mejora demostrada) y
+`opt todo=0|1` (todas menos las cachés). ZL + R3 pone una marca.
+
+Pruebas de PC de la cola y del audio (con la imagen ya construida, desde la raíz del repositorio):
+
+```bash
+MSYS_NO_PATHCONV=1 docker run --rm --network none -v "$(pwd -W 2>/dev/null || pwd):/repo:ro" gow-nx-build:1 bash -c "tr -d '\r' < /repo/android-base/perf/tests/run.sh | bash"
+```
 
 ## PGO con tu propio perfil (opcional)
 
@@ -110,26 +130,21 @@ Cada proyecto conserva su licencia; ver [../THIRD_PARTY_NOTICES.md](../THIRD_PAR
 |---|---|
 | `build.sh` | punto de entrada (en el PC) |
 | `scripts/container_build.sh` | los pasos, dentro del contenedor |
+| `scripts/extract_shaders.py`, `scripts/shaders.sh` | sacan los shaders de tu copia y los traducen |
 | `0001-runtime-merged-on-6cc45a6.patch`, `MERGE_NOTES.md` | cambios del port sobre la base y cómo se fusionaron |
 | `perf/` | parches de rendimiento, funciones a mano y perfil PGO |
 | `plans/` | planos de enlace (dirección base de cada módulo) |
 | `pfsdec/` | descifrado PFS con tu `work.bin` |
 | `nvk_stub.c` | sustituye a NVK |
 
-## Cambios de rendimiento y resultados (God of War, portátil, CPU 1020 MHz, combate contra la Hydra)
+## Resultados (God of War, portátil, CPU 1020 MHz, combate contra la Hydra)
 
-| Cambio | Efecto medido (pocas partidas, orientativo) |
-|---|---|
-| `Particle Thread` con prioridad 0x2A (`data/tuning.txt`) | +6 % FPS; segundos bajo 30 FPS de 15 % a 4 % |
-| PGO de los módulos recompilados | segundos bajo 30 FPS de 4 % a 0 % |
-| Precarga de `shaders.pak` en RAM | parada de ~9 s al arrancar eliminada |
-| Sin el diagnóstico periódico de imagen (gravaba un PPM en el cuadro 900) | parada de ~6 s eliminada |
-| LTO | sin diferencia apreciable |
-| Hilo `copia dk` en el 4.º núcleo (forwarder de 4 núcleos) | sin diferencia |
-
-No se alcanzan 60 FPS estables: en combate quedan ~42-45 FPS y ~20 ms de trabajo de `main` por cuadro.
+Una consola y pocas partidas. Con VSync desactivado, de 34,8 FPS de media en la primera medición a 62,7 con todo
+encendido; con VSync activado + Máximo, 59,2 FPS y ~1,3 % de refrescos repetidos. No son 60 estables. Detalle, lo que
+no sirvió y lo pendiente en [PERFORMANCE.md](PERFORMANCE.md).
 
 ## Telemetría
 
-`data/telemetry.txt` con `ip:puerto` del PC activa el envío; `tools/telemetry/telemetry_listener.py` la recibe
-y admite órdenes en vivo (reparto de hilos). Sin ese archivo no se conecta a nada.
+`data/telemetry.txt` con `ip:puerto` del PC activa el envío; `tools/telemetry/telemetry_listener.py` la recibe y admite
+órdenes en vivo (reparto de hilos, `opt`). Con `sd` en lugar de `ip:puerto` no usa la red: registra en
+`logs/viaje_NNN.ndjson`. Sin ese archivo no se conecta ni escribe nada.
