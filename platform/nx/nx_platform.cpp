@@ -257,6 +257,12 @@ bool applet_loop() {
 
 } // namespace nxp
 
+// port-hot: interruptores de las optimizaciones (fuera de todo namespace: enlace C global).
+#ifndef ARC_HOT_DEFAULT
+#define ARC_HOT_DEFAULT 3
+#endif
+extern "C" { volatile uint32_t arc_hot_flags = ARC_HOT_DEFAULT; }
+
 // ------------------------------------------------------------------------- threads
 namespace {
 struct ThreadStart {
@@ -318,6 +324,33 @@ static std::mutex g_live_mutex;
 static std::map<std::string, Tune> g_live;
 static bool g_ignore_file = false;
 static std::string g_tune_state = "archivo";
+
+// Optimizaciones de port-hot, conmutables en vivo ("opt part=0|1", "opt neon=0|1", "opt render=0|1"). Bits de
+// arc_hot_flags: 1 = particulas (arc_hot.c), 2 = NEON de matrices y vertices (arc_hot.c), 4 = caches de Render.
+static const struct { const char *name; uint32_t bit; } kHotOpts[] = {{"part", 1u}, {"neon", 2u}, {"render", 4u}};
+// "opt nombre=0|1 [nombre=0|1 ...]" ("todo" cambia las tres). Devuelve false, sin cambiar nada, si algo no se entiende.
+static bool hot_opt(const std::string &args) {
+    uint32_t f = arc_hot_flags;
+    size_t i = 0;
+    bool any = false;
+    while (i < args.size()) {
+        if (args[i] == ' ') { i++; continue; }
+        size_t j = args.find(' ', i);
+        if (j == std::string::npos) j = args.size();
+        const std::string w = args.substr(i, j - i);
+        i = j;
+        if (w.size() < 3 || w[w.size() - 2] != '=' || (w.back() != '0' && w.back() != '1')) return false;
+        const std::string name = w.substr(0, w.size() - 2);
+        uint32_t bits = name == "todo" ? 7u : 0u;
+        for (const auto &o : kHotOpts) if (name == o.name) bits = o.bit;
+        if (!bits) return false;
+        f = w.back() == '1' ? f | bits : f & ~bits;
+        any = true;
+    }
+    if (!any) return false;
+    arc_hot_flags = f;
+    return true;
+}
 static const std::map<std::string, Tune> &tuning() {
     static std::map<std::string, Tune> m;
     static bool loaded = false;
@@ -518,6 +551,11 @@ bool live_tune(const char *cmd) {
     // "set nombre=nucleo[,prio]" | "clear" (vuelve al reparto original del port, ignorando tuning.txt) | "file" (vuelve a tuning.txt)
     std::string s(cmd);
     while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
+    if (s.rfind("opt ", 0) == 0) {
+        if (!hot_opt(s.substr(4))) return false;
+        vt::logf("optimizaciones: %s -> %s", s.c_str(), tune_state());
+        return true;
+    }
     {
         const std::lock_guard<std::mutex> lk(g_live_mutex);
         if (s.rfind("set ", 0) == 0) {
@@ -540,7 +578,31 @@ bool live_tune(const char *cmd) {
     vt::logf("tuning en vivo: %s", s.c_str());
     return true;
 }
-const char *tune_state() { static char buf[96]; const std::lock_guard<std::mutex> lk(g_live_mutex); std::snprintf(buf, sizeof buf, "%s", g_tune_state.c_str()); return buf; }
+static std::atomic<unsigned> g_marks{0};
+static std::mutex g_reads_m;
+static long long g_reads[8];
+static int g_reads_n = 0;
+void note_read(long long off) {
+    const std::lock_guard<std::mutex> lk(g_reads_m);
+    if (g_reads_n < 8) g_reads[g_reads_n++] = off;
+    else g_reads[7] = off;
+}
+void note_mark() { vt::logf("marca %u", ++g_marks); }
+unsigned mark_count() { return g_marks.load(); }
+int recent_reads(long long *out, int max) {
+    const std::lock_guard<std::mutex> lk(g_reads_m);
+    const int n = g_reads_n < max ? g_reads_n : max;
+    for (int i = 0; i < n; i++) out[i] = g_reads[i];
+    g_reads_n = 0;
+    return n;
+}
+const char *tune_state() {
+    static char buf[96];
+    const std::lock_guard<std::mutex> lk(g_live_mutex);
+    const uint32_t f = arc_hot_flags;
+    std::snprintf(buf, sizeof buf, "part=%u neon=%u render=%u; %.60s", f & 1u, (f >> 1) & 1u, (f >> 2) & 1u, g_tune_state.c_str());
+    return buf;
+}
 unsigned telemetry_threads(unsigned *handles, char names[][24], unsigned max) {
     const std::lock_guard<std::mutex> lock(g_known_mutex);
     unsigned n = 0;

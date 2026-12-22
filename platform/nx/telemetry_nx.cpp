@@ -22,6 +22,7 @@
 #include <string>
 
 #include "nx_platform.h"
+#include "telemetry_fmt.h"
 #include "vitart.h"
 
 
@@ -39,6 +40,30 @@ std::atomic<bool> g_started{false};
 std::atomic<uint32_t> g_frames{0};
 std::atomic<uint64_t> g_ms_sum_us{0};
 std::atomic<uint32_t> g_ms_max_us{0};
+tel::FrameRing g_ft;
+
+// Temperaturas (servicio ts). Con sesiones (10.0.0+) o la llamada antigua; si nada funciona, se omite el campo.
+struct Temps {
+    bool ok = false, sessions = false;
+    TsSession s[2]{};
+    void open() {
+        if (R_FAILED(tsInitialize())) { tl("ts no disponible"); return; }
+        if (hosversionAtLeast(10, 0, 0)) {
+            sessions = R_SUCCEEDED(tsOpenSession(&s[0], TsDeviceCode_LocationExternal));
+            if (sessions && R_FAILED(tsOpenSession(&s[1], TsDeviceCode_LocationInternal))) tsSessionClose(&s[0]), sessions = false;
+        }
+        float a, b;
+        ok = read(a, b);
+        tl("ts %s", ok ? (sessions ? "con sesiones" : "clasico") : "sin lecturas");
+    }
+    bool read(float &soc, float &pcb) {
+        if (sessions) return R_SUCCEEDED(tsSessionGetTemperature(&s[0], &soc)) && R_SUCCEEDED(tsSessionGetTemperature(&s[1], &pcb));
+        s32 a = 0, b = 0;
+        if (R_FAILED(tsGetTemperature(TsLocation_External, &a)) || R_FAILED(tsGetTemperature(TsLocation_Internal, &b))) return false;
+        soc = (float)a, pcb = (float)b;
+        return true;
+    }
+};
 
 std::mutex g_log_q_mutex;
 std::deque<std::string> g_log_q;
@@ -116,6 +141,9 @@ void loop() {
     { const Result sr = socketInitializeDefault(); tl("socketInitialize rc=0x%x", (unsigned)sr); vt::logf("telemetria: socketInitialize rc=0x%x", (unsigned)sr); }
     const bool clk = R_SUCCEEDED(clkrstInitialize());
     const double freq = (double)armGetSystemTickFreq();
+    Temps temps;
+    temps.open();
+    uint32_t ft_tail = g_ft.head.load();
     int fd = -1;
     Prev prev[48];
     uint64_t t_last = armGetSystemTick();
@@ -132,12 +160,26 @@ void loop() {
         unsigned hs[48];
         char names[48][24];
         const unsigned n = telemetry_threads(hs, names, 48);
-        char line[3072];
+        static char line[12288]; // 256 fotogramas (< 3 KB) + 48 hilos (< 4 KB) + el resto, con margen
         int o = std::snprintf(line, sizeof line, "{\"seq\":%u,\"game\":\"%s\",\"dt\":%.3f,\"fps\":%.1f,\"ft_avg\":%.2f,\"ft_max\":%.1f",
                               seq++, game_name(), dt, dt > 0 ? fr / dt : 0.0, fr ? sum / 1000.0 / fr : 0.0, mx / 1000.0);
         if (clk)
             o += std::snprintf(line + o, sizeof line - o, ",\"cpu\":%u,\"gpu\":%u,\"mem\":%u", clock_mhz(PcvModuleId_CpuBus),
                                clock_mhz(PcvModuleId_GPU), clock_mhz(PcvModuleId_EMC));
+        {
+            long long rd[8];
+            const int nr = recent_reads(rd, 8);
+            o += std::snprintf(line + o, sizeof line - o, ",\"mk\":%u,\"io\":[", mark_count());
+            for (int i = 0; i < nr; i++) o += std::snprintf(line + o, sizeof line - o, "%s%lld", i ? "," : "", rd[i]);
+            o += std::snprintf(line + o, sizeof line - o, "]");
+        }
+        {
+            uint32_t ft[tel::FrameRing::N];
+            const uint32_t nf = g_ft.drain(&ft_tail, ft);
+            o += tel::format_frames(line + o, sizeof line - o, ft, nf);
+            float soc, pcb;
+            if (temps.ok && temps.read(soc, pcb)) o += tel::format_temp(line + o, sizeof line - o, soc, pcb);
+        }
         o += std::snprintf(line + o, sizeof line - o, ",\"tune\":\"%s\",\"th\":{", tune_state());
         double core_tot[4] = {};
         bool first = true;
@@ -216,6 +258,7 @@ void telemetry_frame(double ms) {
     if (g_started.compare_exchange_strong(exp, true)) { tl("primer quadro: lanzo el hilo"); vt::spawn_detached([] { loop(); }, "telemetria"); }
     g_frames.fetch_add(1, std::memory_order_relaxed);
     const uint64_t us = (uint64_t)(ms * 1000.0);
+    g_ft.push((uint32_t)((us + 50) / 100));
     g_ms_sum_us.fetch_add(us, std::memory_order_relaxed);
     uint32_t cur = g_ms_max_us.load(std::memory_order_relaxed);
     while (us > cur && !g_ms_max_us.compare_exchange_weak(cur, (uint32_t)us, std::memory_order_relaxed)) {}

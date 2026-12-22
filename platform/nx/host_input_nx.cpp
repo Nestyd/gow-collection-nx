@@ -1,6 +1,7 @@
 // Controles no Switch (libnx pad): Joy-Con, Pro Controller e o portátil, botões pela posição como no Vita
 // (B embaixo = cruz, A = círculo, Y = quadrado, X = triângulo). Mesmo mapeamento do XInput no PC:
 // L/R = L1/R1 (0x400/0x800), ZL/ZR = L2/R2 (0x100/0x200).
+#include "nx_platform.h"
 #include "host_input.h"
 #include "vitart.h"
 #include "nx_menu.h"
@@ -63,6 +64,13 @@ State poll() {
     if (b & HidNpadButton_R) s.buttons |= R1;
     if (b & HidNpadButton_ZL) s.buttons |= L2;
     if (b & HidNpadButton_ZR) s.buttons |= R2;
+    { // ZL + R3: marca na telemetria; os dois nao chegam ao jogo enquanto juntos (Menos abre a pausa)
+        static bool was = false;
+        const bool mark = (b & HidNpadButton_ZL) && (b & HidNpadButton_StickR);
+        if (mark) s.buttons &= ~(L2 | R3);
+        if (mark && !was) nxp::note_mark();
+        was = mark;
+    }
     if (b & HidNpadButton_B) s.buttons |= CROSS;
     if (b & HidNpadButton_A) s.buttons |= CIRCLE;
     if (b & HidNpadButton_Y) s.buttons |= SQUARE;

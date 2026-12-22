@@ -1,0 +1,622 @@
+diff --git a/vitarecomp/vitarecomp/arm/emit.py b/vitarecomp/vitarecomp/arm/emit.py
+index 56f55cd..a814d34 100644
+--- a/vitarecomp/vitarecomp/arm/emit.py
++++ b/vitarecomp/vitarecomp/arm/emit.py
+@@ -16,6 +16,7 @@ import re
+ from capstone import arm as A
+ 
+ from .analysis import Function, Insn, Program, reg_num
++from .passes import FnCode
+ 
+ CC = {A.ARM_CC_EQ: "fz", A.ARM_CC_NE: "!fz", A.ARM_CC_HS: "fc", A.ARM_CC_LO: "!fc",
+       A.ARM_CC_MI: "fn", A.ARM_CC_PL: "!fn", A.ARM_CC_VS: "fv", A.ARM_CC_VC: "!fv",
+@@ -46,6 +47,11 @@ class FnEmitter:
+         self.used: set[str] = set()
+         self.written: set[str] = set()
+         self.tmp = 0
++        self.calls: list[tuple[str, str | None]] = []   # sitios de llamada: (tipo, funcion destino)
++
++    def call_site(self, kind: str, target: str | None = None) -> int:
++        self.calls.append((kind, target))
++        return len(self.calls) - 1
+ 
+     # ---- registers ----------------------------------------------------------
+     def r(self, i: Insn, n: int) -> str:
+@@ -202,10 +208,13 @@ class FnEmitter:
+             name, lib, nid = stub
+             # O 3º argumento é o endereço do stub: o host decide se ele é HLE (svc+NID) ou foi religado
+             # pelo carregador a uma biblioteca LLE (então é um salto comum para código do guest).
+-            return [f"SYNC_OUT arc_import(ctx, {nid:#010x}u, {target_key & ~1:#010x}u); SYNC_IN /* {name} */"]
++            n = self.call_site("import")
++            return [f"SYNC_OUT@{n}@ ARC_IMPORT(ctx, {nid:#010x}u, {target_key & ~1:#010x}u); SYNC_IN@{n}@ /* {name} */"]
+         if f is None:
+-            return [f"SYNC_OUT arc_dispatch(ctx, {u32(target_key)}, {i.addr:#010x}u); {self.ret_check(i)} SYNC_IN"]
+-        return [f"SYNC_OUT {fname(f)}(ctx); {self.ret_check(i)} SYNC_IN"]
++            n = self.call_site("indirect")
++            return [f"SYNC_OUT@{n}@ arc_dispatch(ctx, {u32(target_key)}, {i.addr:#010x}u); {self.ret_check(i)} SYNC_IN@{n}@"]
++        n = self.call_site("direct", fname(f))
++        return [f"SYNC_OUT@{n}@ {fname(f)}(ctx); {self.ret_check(i)} SYNC_IN@{n}@"]
+ 
+     def ret_check(self, i: Insn) -> str:
+         """Depois de uma chamada: o chamado gravou em r[15] para onde o guest voltaria. Se não for o
+@@ -296,8 +305,9 @@ class FnEmitter:
+             return self.link(i) + self.call_direct(tgt | (1 if tthumb else 0), i)
+         if n == "blx":
+             t = self.new_tmp()
++            s = self.call_site("indirect")
+             return [f"{{ uint32_t {t} = {self.r(i, R(0))};"] + self.link(i) + \
+-                [f"SYNC_OUT arc_dispatch(ctx, {t}, {i.addr:#010x}u); {self.ret_check(i)} SYNC_IN }}"]
++                [f"SYNC_OUT@{s}@ arc_dispatch(ctx, {t}, {i.addr:#010x}u); {self.ret_check(i)} SYNC_IN@{s}@ }}"]
+         if n == "bx":
+             rn = R(0)
+             if rn == 14:
+@@ -908,7 +918,7 @@ class _FakeShift:
+ 
+ # ---- function assembly --------------------------------------------------------
+ 
+-def emit_function(prog: Program, f: Function, trace: bool = False) -> tuple[str, list[str]]:
++def collect_function(prog: Program, f: Function, trace: bool = False):
+     em = FnEmitter(prog, f)
+     body: list[str] = []
+     errors: list[str] = []
+@@ -925,7 +935,9 @@ def emit_function(prog: Program, f: Function, trace: bool = False) -> tuple[str,
+             t = i0.cs.operands[-1].imm & 0xFFFFFFFF
+             if t <= a0:
+                 back.add(t)
++    starts: list[tuple[int, int]] = []   # (direccion, inicio en body)
+     for pos, a in enumerate(order):
++        starts.append((a, len(body)))
+         i = f.insns[a]
+         body.append(f"L_{a:08x}:; /* {i.cs.mnemonic} {i.cs.op_str} */")
+         if a in back:
+@@ -952,15 +964,8 @@ def emit_function(prog: Program, f: Function, trace: bool = False) -> tuple[str,
+             target = prog.functions.get(key)
+             body.append(f"    {{ SYNC_OUT {fname(target)}(ctx); return; }}" if target
+                         else f"    {{ SYNC_OUT arc_dispatch(ctx, {u32(key)}, {a:#010x}u); return; }}")
+-    used = sorted(em.used, key=_var_order)
+-    written = [v for v in used if v in em.written]
+-    out = " ".join(f"ctx->{_field(v)} = {v};" for v in written)
+-    inn = " ".join(f"{v} = ctx->{_field(v)};" for v in used)
+-    text = "\n".join(body).replace("SYNC_OUT", out).replace("SYNC_IN", inn)
+-    decl = [f"    uint32_t {v} = ctx->{_field(v)};" for v in used]
+-    head = [f"/* {f.name} @ {f.entry:#010x} ({'Thumb' if f.thumb else 'ARM'}) */",
+-            f"void {fname(f)}(arc_ctx *ctx) {{"] + decl + [f"    goto L_{f.entry:08x};"]
+-    return "\n".join(head + [text, f"    {{ {out} return; }}", "}"]), errors
++    ends = [s for _, s in starts[1:]] + [len(body)]
++    return FnCode(prog, f, em, [(a, body[s:e]) for (a, s), e in zip(starts, ends)]), errors
+ 
+ 
+ def _ends_flow(i: Insn) -> bool:
+diff --git a/vitarecomp/vitarecomp/arm/generate.py b/vitarecomp/vitarecomp/arm/generate.py
+index 68c392e..318e912 100644
+--- a/vitarecomp/vitarecomp/arm/generate.py
++++ b/vitarecomp/vitarecomp/arm/generate.py
+@@ -6,7 +6,8 @@ from collections import Counter
+ from pathlib import Path
+ 
+ from .analysis import Program
+-from .emit import emit_function, fname
++from .emit import collect_function, fname
++from .passes import analyze as analyze_sync
+ 
+ FUNCS_PER_FILE = 300
+ 
+@@ -18,12 +19,16 @@ def generate(prog: Program, out: Path, trace: bool = False) -> dict:
+            '#include "arc.h"'] + [f"void {fname(f)}(arc_ctx *ctx);" for f in funcs] + ["#endif", ""]
+     (out / "arc_funcs.h").write_text("\n".join(hdr))
+     sources, errors = [], []
++    codes = []
++    for f in funcs:
++        code, errs = collect_function(prog, f, trace)
++        codes.append(code)
++        errors += errs
++    analyze_sync(codes)
+     for n in range(0, len(funcs), FUNCS_PER_FILE):
+         body = ["/* Generated by vitarecomp. Do not edit. */", '#include "arc_funcs.h"', ""]
+-        for f in funcs[n:n + FUNCS_PER_FILE]:
+-            text, errs = emit_function(prog, f, trace)
+-            body.append(text + "\n")
+-            errors += errs
++        for code in codes[n:n + FUNCS_PER_FILE]:
++            body.append(code.render() + "\n")
+         name = f"arc_funcs_{n // FUNCS_PER_FILE:03d}.c"
+         (out / name).write_text("\n".join(body))
+         sources.append(name)
+diff --git a/vitarecomp/vitarecomp/arm/neon.py b/vitarecomp/vitarecomp/arm/neon.py
+index fdc0da6..92d214a 100644
+--- a/vitarecomp/vitarecomp/arm/neon.py
++++ b/vitarecomp/vitarecomp/arm/neon.py
+@@ -60,6 +60,7 @@ class Neon:
+         self.dts = parts[1:]
+         self.dt = self.dts[0] if self.dts else ""
+         self.lines: list[str] = []
++        self.fast: list[str] | None = None
+         self.k = 0
+ 
+     # ---- registers ----
+@@ -84,7 +85,36 @@ class Neon:
+             self.lines.append(f"ctx->d[{d + j}] = {name}[{j}];")
+ 
+     def out(self) -> list[str]:
+-        return ["{"] + ["  " + l for l in self.lines] + ["}"]
++        body = ["  " + l for l in self.lines]
++        if self.fast is not None:
++            body = ["#if ARC_NEON_INTRIN"] + ["  " + l for l in self.fast] + ["#else"] + body + ["#endif"]
++        return ["{"] + body + ["}"]
++
++    # ---- version con intrinsecos (ARC_NEON_INTRIN): se calcula todo antes de escribir (solapes) ----
++    @staticmethod
++    def _q(d: int, n: int, ctor: str = "ARC_Q") -> str:
++        hi = f"ctx->d[{d + 1}]" if n == 2 else "0"
++        return f"{ctor}(ctx->d[{d}], {hi})"
++
++    def _qstore(self, expr: str, d: int, n: int, uns: bool = False):
++        lo, hi = ("ARC_UQLO", "ARC_UQHI") if uns else ("ARC_QLO", "ARC_QHI")
++        ty = "uint32x4_t" if uns else "float32x4_t"
++        self.fast = [f"{ty} q = {expr};", f"ctx->d[{d}] = {lo}(q);"]
++        if n == 2:
++            self.fast.append(f"ctx->d[{d + 1}] = {hi}(q);")
++
++    def _fast_binary(self, b, d, nd):
++        third = self.ops[2]
++        if b not in ("vadd", "vsub", "vmul", "vmla", "vmls") or third.type in (A.ARM_OP_IMM, A.ARM_OP_FP):
++            return
++        a, _, _ = self.reg(self.ops[1])
++        bb, _, bidx = self.reg(third)
++        av = self._q(a, nd)
++        bv = f"vdupq_laneq_f32({self._q(bb, 1)}, {bidx})" if bidx != -1 else self._q(bb, nd)
++        dv = self._q(d, nd)
++        e = {"vadd": f"ARC_QADD({av}, {bv})", "vsub": f"ARC_QSUB({av}, {bv})", "vmul": f"ARC_QMUL({av}, {bv})",
++             "vmla": f"ARC_QADD({dv}, ARC_QMUL({av}, {bv}))", "vmls": f"ARC_QSUB({dv}, ARC_QMUL({av}, {bv}))"}[b]
++        self._qstore(e, d, nd)
+ 
+     def lanes(self, nd: int, dt: str) -> int:
+         return nd * 64 // bits(dt)
+@@ -135,6 +165,7 @@ class Neon:
+         bval = "0" if Bv is None else (self.el(Bv[1], ty, "k") if Bv[0] == "vec" else self.el(Bv[1], ty, str(Bv[2])))
+         a_e, b_e, d_e = self.el(A_, ty, "k"), bval, self.el(D, ty, "k")
+         if dt == "f32":
++            self._fast_binary(b, d, nd)
+             a_e, b_e, d_e = f"arc_nftz({a_e})", (f"arc_nftz({b_e})" if Bv else "0.0f"), f"arc_nftz({d_e})"
+             if b in CMP:
+                 expr = CMP[b].format(a=a_e, b=b_e)
+@@ -618,9 +649,22 @@ class Neon:
+         if to in ("s32", "u32"):
+             fn = "arc_f2s32" if to == "s32" else "arc_f2u32"
+             self.lines.append(f"for (int k = 0; k < {L}; k++) ((uint32_t *){D})[k] = {fn}((double)arc_nftz(((float *){A_})[k]) * {scale!r}, 3u);")
++            src = f"arc_qftz({self._q(a, nd)})"
++            if to == "s32":
++                e = f"vcvtq_n_s32_f32({src}, {fbits})" if fbits else f"vcvtq_s32_f32({src})"
++                e = f"vreinterpretq_u32_s32({e})"
++            else:
++                e = f"vcvtq_n_u32_f32({src}, {fbits})" if fbits else f"vcvtq_u32_f32({src})"
++            self._qstore(e, d, nd, uns=True)
+         elif frm in ("s32", "u32"):
+             it = "int32_t" if frm == "s32" else "uint32_t"
+             self.lines.append(f"for (int k = 0; k < {L}; k++) ((float *){D})[k] = arc_nfix((float)((double)(({it} *){A_})[k] / {scale!r}));")
++            src = self._q(a, nd, "ARC_QU")
++            if frm == "s32":
++                src = f"vreinterpretq_s32_u32({src})"
++            kind = "f32_s32" if frm == "s32" else "f32_u32"
++            e = f"vcvtq_n_{kind}({src}, {fbits})" if fbits else f"vcvtq_{kind}({src})"
++            self._qstore(f"arc_qfix({e})", d, nd)
+         else:
+             raise NeonError(f"vcvt {to}<-{frm} (half precision) not supported yet")
+         self.store(D, d, nd)
+diff --git a/vitarecomp/vitarecomp/arm/passes.py b/vitarecomp/vitarecomp/arm/passes.py
+new file mode 100644
+index 0000000..df59a07
+--- /dev/null
++++ b/vitarecomp/vitarecomp/arm/passes.py
+@@ -0,0 +1,411 @@
++"""Analisis sobre el C por instruccion y escritura de cada funcion.
++
++ARC_DLOCAL: los accesos a D/S pasan por macros (ARC_D, ARC_VGS...) y en llamadas/retornos se sincronizan.
++ARC_LIVE_SYNC: en cada llamada solo se guarda lo que el llamado puede leer (o puede escribir y se relee) y solo
++se relee lo que puede escribir y sigue vivo.
++  * llamadas directas: analisis interprocedimental (may_read / may_write de cada funcion del modulo);
++  * blx e imports: convencion AAPCS (lee r0-r3, r12, sp, lr, d0-d7; escribe r0-r3, r12, lr, flags, d0-d7, d16-d31);
++  * r4-r11 y d8-d15 guardados con push/vpush en el prologo y restaurados en todas las salidas no cuentan como
++    leidos ni escritos (se supone que nadie pisa la ranura de la pila);
++  * saltos indirectos que salen de la funcion, svc: se lee y escribe todo.
++"""
++from __future__ import annotations
++
++import re
++
++from capstone import arm as A
++
++from .analysis import reg_num
++
++GPR = [f"r{k}" for k in range(13)] + ["sp", "lr"]
++FLAGS = ["fn", "fz", "fc", "fv"]
++DREG = [f"d{k}" for k in range(32)]
++ORDER = {v: k for k, v in enumerate(GPR + FLAGS + DREG)}
++ALL = frozenset(ORDER)
++AAPCS_READ = frozenset(["r0", "r1", "r2", "r3", "r12", "sp", "lr"] + DREG[:8])
++AAPCS_WRITE = frozenset(["r0", "r1", "r2", "r3", "r12", "lr"] + FLAGS + DREG[:8] + DREG[16:])
++SAVABLE = frozenset([f"r{k}" for k in range(4, 12)] + DREG[8:16])
++
++
++def mask(names) -> int:
++    m = 0
++    for x in names:
++        m |= 1 << ORDER[x]
++    return m
++
++
++M_ALL, M_AREAD, M_AWRITE, M_SP = mask(ALL), mask(AAPCS_READ), mask(AAPCS_WRITE), mask(["sp"])
++
++_RE_CTX_DW = re.compile(r"ctx->d\[(\d+)\] = ([^;]*);")
++_RE_CTX_D = re.compile(r"ctx->d\[(\d+)\]")
++_RE_S = re.compile(r"ARC_(GSB|SSB|GS|SS)\(ctx, (\d+)")
++_RE_D = re.compile(r"ARC_(GD|SD)\(ctx, (\d+)")
++_RE_GPR = re.compile(r"(?<![\w.>])(r1[0-2]|r[0-9]|sp|lr|fn|fz|fc|fv)\b(\s*=(?!=))?")
++_RE_DACC = re.compile(r"ARC_(D|DW|VGSB|VSSB|VGS|VSS|VGD|VSD)\((\d+)")
++_RE_TARGET = re.compile(r"\b(arc_[0-9a-f]{8}[at]_\w+)\(ctx\)")
++
++
++def rewrite_vfp(line: str) -> str:
++    def s(m):
++        n = int(m[2])
++        return f"ARC_V{m[1]}({n >> 1}, {n & 1}"
++    line = _RE_S.sub(s, line)
++    line = _RE_D.sub(lambda m: f"ARC_V{m[1]}({m[2]}", line)
++    line = _RE_CTX_DW.sub(lambda m: f"ARC_DW({m[1]}, {m[2]});", line)
++    return _RE_CTX_D.sub(lambda m: f"ARC_D({m[1]})", line)
++
++
++def _strip(line: str) -> str:
++    line = re.sub(r"/\*.*?\*/", "", line)
++    return re.sub(r"if \(__builtin_expect\(ctx->r\[15\].*?arc_ret_mismatch\(ctx, \w+\);", "", line)
++
++
++class Block:
++    """El C de una instruccion del guest."""
++
++    def __init__(self, addr, lines):
++        self.addr = addr
++        self.lines = [rewrite_vfp(l) for l in lines]
++        code = [_strip(l) for l in self.lines if not l.startswith("L_") and not l.lstrip().startswith(("#", "__asm__"))]
++        text = "\n".join(code)
++        self.use: set[str] = set()
++        self.defs: set[str] = set()     # escrituras (posibles)
++        kill: set[str] = set()
++        plain = re.sub(r"SYNC_(OUT|IN)(@\d+@)?", "", text)
++        for m in _RE_GPR.finditer(plain):
++            if m[2]:
++                self.defs.add(m[1])
++                kill.add(m[1])
++            else:
++                self.use.add(m[1])
++        for m in _RE_DACC.finditer(plain):
++            kind, k = m[1], f"d{m[2]}"
++            if kind in ("DW", "VSD"):
++                self.defs.add(k)
++                kill.add(k)
++            elif kind in ("VSSB", "VSS"):
++                self.defs.add(k)
++                self.use.add(k)
++            else:
++                self.use.add(k)
++        conditional = "if (" in text or "switch (" in text
++        self.kill = set() if conditional else kill
++        self.calls = [int(x) for x in re.findall(r"SYNC_OUT@(\d+)@", text)]
++        self.exit = "return;" in text or "arc_trap(" in text or "arc_unimpl(" in text
++        self.tails: list[str] = []
++        self.wild = "arc_svc(" in text or "arc_unimpl(" in text
++        for l in code:
++            if "return;" in l:
++                self.tails += _RE_TARGET.findall(l)
++                if "arc_dispatch(" in l:
++                    self.wild = True
++        self.gotos = [int(x, 16) for x in re.findall(r"goto L_([0-9a-f]{8});", text)]
++        last = next((l.strip() for l in reversed(code) if l.strip() not in ("", "}")), "")
++        self.stops = not conditional and ("return; }" in text or re.fullmatch(r"goto L_[0-9a-f]{8};", last) is not None)
++        self.muse, self.mdefs, self.mkill = mask(self.use), mask(self.defs), mask(self.kill)
++
++
++class FnCode:
++    def __init__(self, prog, f, em, blocks):
++        from .emit import fname
++        self.name = fname(f)
++        self.f = f
++        self.calls = em.calls
++        self.blocks = [Block(a, ls) for a, ls in blocks]
++        dused, dwritten = set(), set()
++        for b in self.blocks:
++            dused |= {x for x in b.use | b.defs if x[0] == "d"}
++            dwritten |= {x for x in b.defs if x[0] == "d"}
++        self.used = sorted(set(em.used) | dused, key=ORDER.get)
++        self.written = [v for v in self.used if v in em.written or v in dwritten]
++        index = {b.addr: k for k, b in enumerate(self.blocks)}
++        self.succ = []
++        for k, b in enumerate(self.blocks):
++            s = [index[t] for t in b.gotos if t in index]
++            if not b.stops:
++                s.append(k + 1)              # len(blocks) = salida
++            self.succ.append(s)
++        self.entry = index.get(f.entry, 0)
++        self.sites: dict[int, tuple[set, set]] = {}
++        self.preserved = 0
++        self.may_read = 0
++        self.may_write = 0
++        self._saves()
++
++    # ---- push/pop del prologo/epilogo ----------------------------------------
++    def _saves(self):
++        """Por bloque: (push|pop, registros, condicional)."""
++        self.stack_op = {}
++        for k, blk in enumerate(self.blocks):
++            i = self.f.insns[blk.addr]
++            n, ops, cs = i.name, i.cs.operands, i.cs
++
++            def sp(o):
++                return reg_num(cs, o.reg) == 13
++            kind = regs = None
++            if n in ("push", "vpush"):
++                kind, regs = "push", ops
++            elif n in ("pop", "vpop"):
++                kind, regs = "pop", ops
++            elif n in ("stmdb", "vstmdb") and ops and sp(ops[0]) and cs.writeback:
++                kind, regs = "push", ops[1:]
++            elif n in ("ldm", "ldmia", "vldmia") and ops and sp(ops[0]) and cs.writeback:
++                kind, regs = "pop", ops[1:]
++            if not kind:
++                continue
++            names = set()
++            for o in regs:
++                nm = cs.reg_name(o.reg)
++                g = reg_num(cs, o.reg)
++                if g is not None:
++                    names.add("sp" if g == 13 else "lr" if g == 14 else f"r{g}")
++                elif nm[0] == "d":
++                    names.add(nm)
++                elif nm[0] == "q":
++                    names |= {f"d{2 * int(nm[1:])}", f"d{2 * int(nm[1:]) + 1}"}
++                # vpush {s..}: no se intenta demostrar
++            self.stack_op[k] = (kind, names & SAVABLE, cs.cc not in (A.ARM_CC_AL, A.ARM_CC_INVALID))
++        preds = [0] * (len(self.blocks) + 1)
++        for s in self.succ:
++            for t in s:
++                preds[t] += 1
++        preds[self.entry] += 1
++        prefix, k = set(), self.entry
++        while k < len(self.blocks) and k not in prefix and preds[k] == 1:
++            b = self.blocks[k]
++            if b.calls or b.gotos or b.exit or self.succ[k] != [k + 1]:
++                break
++            prefix.add(k)
++            k += 1
++        self.prefix = prefix
++
++    def compute_preserved(self, defs_of, write_of) -> int:
++        candidates = set()
++        for k in self.prefix:
++            op = self.stack_op.get(k)
++            if op and op[0] == "push" and not op[2]:
++                candidates |= op[1]
++        if not candidates:
++            return 0
++        n = len(self.blocks)
++        bdefs = [defs_of(self, b) for b in self.blocks]
++        tdefs = []
++        for b in self.blocks:
++            t = 0
++            for name in b.tails:
++                t |= write_of(("direct", name))
++            tdefs.append(t)
++        good = 0
++        for x in candidates:
++            bit = 1 << ORDER[x]
++            state = [None] * (n + 1)      # C limpio, S guardado, R restaurado, D sucio
++            state[self.entry] = "C"
++            work, ok = [self.entry], True
++            while work and ok:
++                k = work.pop()
++                b, v = self.blocks[k], state[k]
++                op = self.stack_op.get(k)
++                out_exit = out_next = v
++                if op and x in op[1]:
++                    kind, _, cond = op
++                    if kind == "push":
++                        out_next = out_exit = "S" if (v == "C" and k in self.prefix and not cond) else "D"
++                    elif v == "S":
++                        out_exit = "R"
++                        out_next = "S" if cond else "R"
++                    else:
++                        out_exit = out_next = "D"
++                elif bdefs[k] & bit:
++                    out_exit = out_next = v if v == "S" else "D"
++                if b.exit:
++                    tail = out_exit
++                    if tail != "S" and tdefs[k] & bit:
++                        tail = "D"
++                    if tail not in ("C", "R"):
++                        ok = False
++                for t in self.succ[k]:
++                    if t == n:
++                        if out_next not in ("C", "R"):
++                            ok = False
++                        continue
++                    old = state[t]
++                    if old is None or old == out_next:
++                        new = out_next
++                    elif {old, out_next} == {"C", "R"}:
++                        new = "R"
++                    else:
++                        new = "D"
++                    if new != old:
++                        state[t] = new
++                        work.append(t)
++            if ok:
++                good |= bit
++        return good
++
++    # ---- vida --------------------------------------------------------------
++    def liveness(self, exit_use: int, read_of, entry_reads: bool):
++        """(live_in, live_out) por bloque, en mascaras. exit_use: lo que se escribe a ctx al salir.
++        entry_reads: modo may_read (un push de registros preservados en el prologo no cuenta como lectura)."""
++        n = len(self.blocks)
++        use = []
++        for k, b in enumerate(self.blocks):
++            u = b.muse
++            if entry_reads and k in self.prefix:
++                op = self.stack_op.get(k)
++                if op and op[0] == "push":
++                    u &= ~(mask(op[1]) & self.preserved)
++            for c in b.calls:
++                u |= read_of(self.calls[c])
++            if b.wild:
++                u |= M_ALL if entry_reads else exit_use
++            for t in b.tails:
++                u |= read_of(("direct", t))
++            if b.exit:
++                u |= exit_use
++            use.append(u)
++        live_in = [0] * n + [exit_use]
++        live_out = [0] * n
++        preds = [[] for _ in range(n + 1)]
++        for k in range(n):
++            for t in self.succ[k]:
++                preds[t].append(k)
++        work, queued = list(range(n)), [True] * n     # se saca por el final: hacia atras
++        while work:
++            k = work.pop()
++            queued[k] = False
++            out = 0
++            for t in self.succ[k]:
++                out |= live_in[t]
++            live_out[k] = out
++            new = use[k] | (out & ~self.blocks[k].mkill)
++            if new != live_in[k]:
++                live_in[k] = new
++                for p in preds[k]:
++                    if not queued[p]:
++                        queued[p] = True
++                        work.append(p)
++        return live_in, live_out
++
++    # ---- salida --------------------------------------------------------------
++    def render(self) -> str:
++        from .emit import _field
++
++        def store(v):
++            return f"ARC_DST({v[1:]})" if v[0] == "d" else f"ctx->{_field(v)} = {v};"
++
++        def load(v):
++            return f"ARC_DLD({v[1:]})" if v[0] == "d" else f"{v} = ctx->{_field(v)};"
++        full_out = " ".join(store(v) for v in self.written)
++        full_in = " ".join(load(v) for v in self.used)
++        out = [f"/* {self.f.name} @ {self.f.entry:#010x} ({'Thumb' if self.f.thumb else 'ARM'}) */",
++               f"void {self.name}(arc_ctx *ctx) {{"]
++        out += [f"    ARC_DDECL({v[1:]})" if v[0] == "d" else f"    uint32_t {v} = ctx->{_field(v)};"
++                for v in self.used]
++        out.append(f"    goto L_{self.f.entry:08x};")
++
++        def fill(line, pick_out, pick_in):
++            line = re.sub(r"SYNC_OUT@(\d+)@", lambda m: pick_out(int(m[1])), line)
++            line = re.sub(r"SYNC_IN@(\d+)@", lambda m: pick_in(int(m[1])), line)
++            return line.replace("SYNC_OUT", full_out).replace("SYNC_IN", full_in)
++
++        def live_out(c):
++            return " ".join(store(v) for v in self.written if self.sites[c][0] >> ORDER[v] & 1)
++
++        def live_in(c):
++            return " ".join(load(v) for v in self.used if self.sites[c][1] >> ORDER[v] & 1)
++        for b in self.blocks:
++            for line in b.lines:
++                full = fill(line, lambda c: full_out, lambda c: full_in)
++                if "SYNC_OUT@" not in line:
++                    out.append(full)
++                    continue
++                live = fill(line, live_out, live_in)
++                out += [full] if live == full else ["#if ARC_LIVE_SYNC", live, "#else", full, "#endif"]
++        out.append(f"    {{ {full_out} return; }}")
++        out.append("}")
++        return "\n".join(out)
++
++
++def analyze(codes: list[FnCode]):
++    by_name = {c.name: c for c in codes}
++
++    def read_of(call):
++        kind, target = call
++        if kind != "direct":
++            return M_AREAD
++        return by_name[target].may_read if target in by_name else M_ALL
++
++    def write_of(call):
++        kind, target = call
++        if kind != "direct":
++            return M_AWRITE
++        return by_name[target].may_write if target in by_name else M_ALL
++
++    def defs_of(fc, b):
++        d = b.mdefs
++        for c in b.calls:
++            d |= write_of(fc.calls[c])
++        if b.wild:
++            d |= M_ALL
++        return d
++
++    callers: dict[str, list] = {c.name: [] for c in codes}
++    for c in codes:
++        targets = {c.calls[n][1] for b in c.blocks for n in b.calls if c.calls[n][0] == "direct"}
++        targets |= {t for b in c.blocks for t in b.tails}
++        for t in targets:
++            if t in callers:
++                callers[t].append(c)
++
++    def fixpoint(step):
++        work, queued = list(reversed(codes)), {c.name for c in codes}
++        while work:
++            c = work.pop()
++            queued.discard(c.name)
++            if step(c):
++                for p in callers[c.name]:
++                    if p.name not in queued:
++                        queued.add(p.name)
++                        work.append(p)
++
++    # may_write (y lo preservado): punto fijo creciente desde vacio
++    def step_write(c):
++        c.preserved = c.compute_preserved(defs_of, write_of)
++        w = 0
++        for b in c.blocks:
++            w |= defs_of(c, b)
++            for t in b.tails:
++                w |= write_of(("direct", t))
++        w &= ~c.preserved
++        if not w & ~c.may_write:
++            return False
++        c.may_write |= w
++        return True
++    fixpoint(step_write)
++    for c in codes:
++        c.preserved &= ~c.may_write
++        c.mwritten = mask(c.written)
++
++    # may_read: valores de entrada observables. Lo escrito a ctx al salir por un camino que no lo define es el
++    # valor de entrada, asi que las salidas "usan" written (menos lo preservado, que se devuelve intacto).
++    def step_read(c):
++        live_in, _ = c.liveness(c.mwritten & ~c.preserved, read_of, True)
++        r = live_in[c.entry] | M_SP
++        if not r & ~c.may_read:
++            return False
++        c.may_read |= r
++        return True
++    fixpoint(step_read)
++    for c in codes:
++        _, live_out = c.liveness(c.mwritten, read_of, False)
++        used = mask(c.used)
++        for k, b in enumerate(c.blocks):
++            for n in b.calls:
++                after = live_out[k] | b.muse             # y lo que el propio bloque usa tras la llamada:
++                if b.exit or b.tails or b.wild:          # fallthrough a otra funcion pegado a un bl, p. ej.
++                    after |= c.mwritten
++                    for t in b.tails:
++                        after |= read_of(("direct", t))
++                reload = write_of(c.calls[n]) & after & used
++                spill = (read_of(c.calls[n]) | reload) & c.mwritten
++                c.sites[n] = (spill, reload)

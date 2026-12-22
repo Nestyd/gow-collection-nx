@@ -25,3 +25,4 @@ gen/
 work.bin
 keys.json
 link.json
+!perf/profile/**/*.gcda

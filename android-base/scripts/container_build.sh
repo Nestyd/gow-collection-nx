@@ -4,13 +4,18 @@
 set -euo pipefail
 D=/opt/gow
 A=/repo/android-base
-ROOT=/w/port            # GCOV_PREFIX_STRIP=3 del runtime cuenta con /w/port/build
+# Estas dos rutas son parte del perfil PGO publicado (GCC guarda un checksum de la ruta de cada fuente) y el
+# GCOV_PREFIX_STRIP=3 del runtime cuenta con /w/<algo>/build. No cambiarlas sin grabar un perfil nuevo.
+ROOT=/w/port-abc
 RC=/w/recomp
 P=/w/private
 SD=/out/sd/switch/gow-nx
 APP=$SD/game/PCSA00126
 GAMES=${GAMES:-gow1}
-PGO=${PGO:-none}
+PGO=${PGO:-repo}
+RP=/w/recomp-perf       # vitarecomp con 0001-vitarecomp.patch: genera gow1, libc y libfios2 (gow2 sigue con el original)
+PERF=$A/perf
+ABC="-DARC_SWORD=1 -DARC_NEON_INTRIN=1 -DARC_LIVE_SYNC=1 -DARC_DLOCAL=1 -DARC_FAST_IMPORT=0 -DARC_FPCR_FZDN=0"
 export JOBS=${JOBS:-$(nproc)}
 umask 022
 mkdir -p "$ROOT/scripts" "$RC/elf" "$P" "$SD"
@@ -57,6 +62,10 @@ step "2/6 ELF"
 export PYTHONPATH=$D/recomp/vitarecomp VITARECOMP_KEYS=$P/keys.json VITA_HEADERS_DB=$D/vita-headers/db \
        VITA3K_SRC=$D/vita3k PYTHONIOENCODING=utf-8 PYTHONDONTWRITEBYTECODE=1
 recomp() { python3 -P -m vitarecomp "$@"; }
+recomp_perf() { PYTHONPATH=$RP/vitarecomp python3 -P -m vitarecomp "$@"; }
+mkdir -p "$RP"; cp -r "$D/recomp/vitarecomp" "$RP/"
+( cd "$RP" && tr -d '\r' < "$PERF/0001-vitarecomp.patch" | git apply --whitespace=nowarn - )
+[ -f "$RP/vitarecomp/vitarecomp/arm/passes.py" ] || { echo "error: no se aplicó 0001-vitarecomp.patch"; exit 1; }
 recomp keys-import "$D/vita3k/vita3k/packages/src/sce_utils.cpp" -o "$P/keys.json" > /dev/null
 decrypt() { # self elf
   recomp decrypt "$APP/$1" --rif "$P/work.bin" -o "$RC/elf/$2" > "$P/dec.log" 2>&1 \
@@ -69,24 +78,32 @@ for m in libc libfios2; do decrypt sce_module/$m.suprx $m.elf; done
 step "3/6 ARM -> C"
 cp "$A"/plans/*.json "$RC/"
 cd "$RC"
-gen() { # plan módulo
-  recomp recomp --link out/$1/link.json --module $2 -o out/gen/$2 > rc-$2.log 2>&1 || { tail -20 rc-$2.log; exit 1; }
-  tail -1 rc-$2.log
+GEN=$ROOT/gen
+gen() { # recompilador plan módulo
+  "$1" recomp --link out/$2/link.json --module $3 -o "$GEN/$3" > rc-$3.log 2>&1 || { tail -20 rc-$3.log; exit 1; }
+  tail -1 rc-$3.log
 }
 first=1
 for g in $GAMES; do
   mkdir -p out/$g
   recomp link $g-plan.json -o out/$g/link.json > link-$g.log 2>&1 || { tail -20 link-$g.log; exit 1; }
-  if [ $first = 1 ]; then gen $g libc; gen $g libfios2; first=0; fi
-  gen $g $g
-  python3 -P "$D/patches/patch_${g}_dt.py" out/gen/$g
+  if [ $first = 1 ]; then gen recomp_perf $g libc; gen recomp_perf $g libfios2; first=0; fi
+  if [ $g = gow1 ]; then
+    gen recomp_perf $g $g
+    python3 -I "$PERF/patch_gow1_dt.py" "$GEN/gow1"
+    python3 -I "$PERF/redirect.py" "$GEN/gow1"
+  else
+    gen recomp $g $g
+    python3 -P "$D/patches/patch_${g}_dt.py" "$GEN/$g"
+  fi
 done
 
 step "4/6 fuentes del port"
 S=$ROOT/build/src; UP=$ROOT/build/up
 mkdir -p "$UP" "$S"/{vitart,arm,gow,nx}
 git -c safe.directory='*' -C "$D/port" archive HEAD runtime/vitart runtime/arm games/gow | tar -x -C "$UP"
-( cd "$UP" && git init -q . && tr -d '\r' < "$A/0001-runtime-merged-on-6cc45a6.patch" | git apply --whitespace=nowarn - )
+( cd "$UP" && git init -q . && tr -d '\r' < "$A/0001-runtime-merged-on-6cc45a6.patch" | git apply --whitespace=nowarn - \
+  && tr -d '\r' < "$PERF/0002-runtime.patch" | git apply --whitespace=nowarn - )
 for f in "$UP"/runtime/vitart/*; do
   case $(basename "$f") in   # solo PC
     gxm_d3d11.cpp|gxm_window.cpp|host_audio.cpp|host_input.cpp|trophy_banner.cpp|video_hd.cpp) ;;
@@ -99,25 +116,69 @@ cp -r /repo/platform/nx/. "$S/nx/"
 for f in build.sh compile_mods.sh; do tr -d '\r' < "$A/scripts/$f" > "$ROOT/scripts/$f"; done
 
 step "5/6 módulos del juego (PGO: $PGO, LTO: ${LTO:-0})"
-OPT=-O3; if [ "${LTO:-0}" = 1 ]; then OPT="$OPT -flto"; fi
-export PGOFLAGS= PGOLINK= PROFILE=
+BASE=-O3; if [ "${LTO:-0}" = 1 ]; then BASE="$BASE -flto"; fi
+PERF_MODS="libc libfios2"; OTHER_MODS=
+for g in $GAMES; do if [ $g = gow1 ]; then PERF_MODS="$PERF_MODS gow1"; else OTHER_MODS="$OTHER_MODS $g"; fi; done
+# PGOFLAGS/PGOLINK son del runtime; ARC_HOT_DEFAULT=3 deja encendidas las funciones a mano (partículas y NEON)
+export PGOFLAGS=-DARC_HOT_DEFAULT=3 PGOLINK=
+MOPT=$BASE; MPROF=; OOPT=$BASE
 case $PGO in
-  generate) OPT="$OPT -fprofile-generate -fno-profile-values"; PGOFLAGS=-DGOW_PGO_GEN; PGOLINK=-fprofile-generate ;;
-  use)      OPT="$OPT -fprofile-use -fno-profile-values -fprofile-partial-training -fprofile-correction"
-            PROFILE=/profile
-            for m in libc libfios2 $GAMES; do
-              ls /profile/$m/*.gcda > /dev/null 2>&1 || { echo "error: falta el perfil $m/*.gcda en --pgo-use"; exit 1; }
-            done ;;
+  generate) # el perfil se graba con las funciones originales (las versiones a mano apagadas)
+    MOPT="$BASE -fprofile-generate -fno-profile-values"; OOPT=$MOPT
+    PGOFLAGS="-DGOW_PGO_GEN -DARC_HOT_DEFAULT=0"; PGOLINK=-fprofile-generate ;;
+  repo|use)
+    MPROF=/profile; [ $PGO = use ] || MPROF=$PERF/profile
+    MOPT="-O3 -flto -fprofile-use -fno-profile-values -fprofile-partial-training -fprofile-correction -Wno-error=coverage-mismatch" ;;
 esac
-export OPT
-GEN=$RC/out/gen bash "$ROOT/scripts/compile_mods.sh" libc libfios2 $GAMES
+mods() { # opciones perfil módulos...
+  local opt=$1 prof=$2; shift 2
+  OPT="$opt" PROFILE="$prof" GEN=$GEN bash "$ROOT/scripts/compile_mods.sh" "$@"
+}
+nofit() {
+  echo "error: el perfil PGO no encaja con este build: $1"
+  echo "  Suele ser otra versión del juego, del recompilador o del compilador. Opciones: --no-pgo (más lento)"
+  echo "  o grabar tu propio perfil con --pgo-generate / --pgo-use (ver README)."
+  exit 1
+}
+if [ -n "$MPROF" ]; then # cada fuente generada tiene que tener su .gcda (arc_hot.c es nuevo y puede no tenerlo)
+  for m in $PERF_MODS; do
+    for c in "$GEN/$m"/*.c "$ROOT/build/src/arm/arc_runtime.c" "$ROOT/build/src/arm/arc_dll.c"; do
+      b=$(basename "$c" .c)
+      case $b in arc_hot|arc_image|arc_module|arc_table) continue ;; esac
+      [ -f "$MPROF/$m/$b.gcda" ] || nofit "falta $m/$b.gcda"
+    done
+  done
+fi
+mods "$MOPT $ABC" "$MPROF" $PERF_MODS
+if [ -n "$MPROF" ]; then
+  bad=$(grep -hE -- "-W(coverage-mismatch|missing-profile|coverage-invalid)" $(for m in $PERF_MODS; do echo "$ROOT/build/modobj/$m/*.err"; done) \
+        | grep -v "/arc_hot\.c:.*missing-profile" || true)
+  if [ -n "$bad" ]; then echo "$bad" | head -10; nofit "$(echo "$bad" | wc -l) avisos de GCC"; fi
+  echo "perfil PGO: encaja"
+fi
+if [ -n "$OTHER_MODS" ]; then # God of War II: sin las opciones de rendimiento; con perfil solo si es tuyo (--pgo-use)
+  OPROF=
+  for m in $OTHER_MODS; do
+    if [ $PGO = use ] && ls /profile/$m/*.gcda > /dev/null 2>&1; then
+      OPROF=/profile; OOPT="-O3 -flto -fprofile-use -fno-profile-values -fprofile-partial-training -fprofile-correction"
+    fi
+  done
+  mods "$OOPT" "$OPROF" $OTHER_MODS
+fi
 
 step "6/6 enlazar"
 for g in $GAMES; do
   GAME=$g VITART=$D/port VULKAN_INCLUDE=$D/vulkan NVK_STUB=$A/nvk_stub.c bash "$ROOT/scripts/build.sh" > "$P/link.log" 2>&1 \
     || { grep -E 'ERRO|error|undefined' "$P/link.log" | head -30; exit 1; }
+  if [ $g = gow1 ]; then # las funciones a mano tienen que estar dentro del binario
+    /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm "$ROOT/build/$g.elf" > "$P/nm.txt"
+    for s in arc_hot_81118b58 arc_hot_8110e65c arc_hot_810b31ce arc_hot_810b354e arc_hot_flags; do
+      grep -qw "$s" "$P/nm.txt" || { echo "error: $s no está en $g.elf"; exit 1; }
+    done
+  fi
   cp "$ROOT/build/$g.nro" "$SD/$g.nro"
   cp "$ROOT/build/$g.map" "/out/$g.map"
+  cp "$ROOT/build/$g.elf" "/out/$g.elf"
 done
 
 step listo

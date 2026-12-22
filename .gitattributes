@@ -5,3 +5,5 @@ android-base/** text eol=lf
 platform/** text eol=lf
 tools/**/*.py text eol=lf
 .gitattributes text eol=lf
+# perfil PGO: binario, sin conversion de finales de linea
+android-base/perf/profile/**/*.gcda binary

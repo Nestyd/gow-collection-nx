@@ -19,6 +19,10 @@ void telemetry_start();
 void telemetry_frame(double ms); // a cada quadro apresentado
 bool live_tune(const char *cmd); // ajuste de hilos en vivo (comandos desde el PC por la telemetria)
 const char *tune_state();
+void note_read(long long off); // ultima leitura do psarc (a zona do jogo sai do indice no PC)
+void note_mark();              // marca manual (ZL + R3)
+unsigned mark_count();
+int recent_reads(long long *out, int max); // as leituras desde a ultima chamada
 void telemetry_log(const char *line); // copia cada linha do log para o PC
 unsigned telemetry_threads(unsigned *handles, char names[][24], unsigned max); // threads conhecidas
 void dump_fs_ops(bool recent);       // operações no SD pendentes e as últimas concluídas

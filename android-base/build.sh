@@ -15,8 +15,9 @@ opciones:
   --workbin ARCHIVO  licencia, si no está en sce_sys/package/work.bin de la copia
   --gow2             compila también God of War II
   --pgo-generate     build instrumentado para grabar tu perfil
-  --pgo-use DIR      optimiza con tu perfil (DIR/{gow1,libc,libfios2}/*.gcda)
-  --lto              añade -flto a los módulos
+  --pgo-use DIR      optimiza con tu perfil (DIR/{gow1,libc,libfios2}/*.gcda) en lugar del de perf/profile
+  --no-pgo           compila sin perfil (por defecto se usa perf/profile)
+  --lto              añade -flto a los módulos (con perfil ya va puesto)
   --jobs N           compilaciones en paralelo
 U
 }
@@ -29,7 +30,7 @@ host() { # ruta absoluta en la forma que entiende docker
 
 CMD=build SRC=
 case ${1:-} in videos|shaders) CMD=$1; shift; SRC=${1:?falta la carpeta}; shift ;; esac
-GAME= OUT=$HERE/out WORKBIN= GAMES=gow1 PGO=none PROF= LTO=0 JOBS=
+GAME= OUT=$HERE/out WORKBIN= GAMES=gow1 PGO=repo PROF= LTO=0 JOBS=
 while [ $# -gt 0 ]; do
   case $1 in
     --game) GAME=${2:?}; shift 2 ;;
@@ -39,6 +40,7 @@ while [ $# -gt 0 ]; do
     --pgo-generate) PGO=generate; shift ;;
     --pgo-use) PGO=use; PROF=${2:?}; shift 2 ;;
     --lto) LTO=1; shift ;;
+    --no-pgo) PGO=none; shift ;;
     --jobs) JOBS=${2:?}; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "opción desconocida: $1"; usage; exit 2 ;;
