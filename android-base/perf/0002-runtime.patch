@@ -1,3 +1,19 @@
+diff --git a/games/gow/game_options.cpp b/games/gow/game_options.cpp
+index 421ec63..83e5972 100644
+--- a/games/gow/game_options.cpp
++++ b/games/gow/game_options.cpp
+@@ -255,6 +255,11 @@ void load() {
+         }
+         fclose(f);
+     }
++#ifdef __SWITCH__
++    // Sem vitart_options.ini (primeira vez): VSync ligado (já é o padrão) e FPS máximo, para a tela marcar o ritmo. Quem já
++    // tem o ini fica como está. No GoW2 o perfil de 30 FPS abaixo continua valendo.
++    else g_opt.fps = 3;
++#endif
+ #if defined(__SWITCH__) && defined(GOW_GAME_GOW2)
+     // Perfil pedido para este build: migrar uma vez, inclusive INIs antigos em FPS máximo.
+     // Depois o menu continua livre para mudar as opções sem serem sobrescritas no próximo boot.
 diff --git a/runtime/arm/arc.h b/runtime/arm/arc.h
 index 054d500..1ba96a1 100644
 --- a/runtime/arm/arc.h
