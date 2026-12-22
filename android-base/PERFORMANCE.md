@@ -90,6 +90,17 @@ pesados, peor en todas las parejas). Descartado. Las esperas de `main` en combat
 - `Render` activo: 38 % funciones del sistema, 28 % juego, 17 % renderizador. Hay búsquedas en mapas (3,8 %) y
   `content_hash` (2,5 %) evitables.
 
+## Funciones a mano (partículas 81118b58 y NEON), medido fotograma a fotograma en el barco (22-dic)
+
+| | apagadas | encendidas |
+|---|---|---|
+| a tiempo (<=16,9 ms) | 67 % | 77 % |
+| FPS media | 61,1 | 63,2 |
+| p95 / p99 ms | 20,5 / 23,4 | 19,9 / 23,0 |
+
+Favorecen en 4 de 6 parejas; `main` por fotograma no baja (13,6 frente a 13,1). Sin fallos visibles.
+Fotogramas lentos: no hay un pico periódico; son tramos en los que todos los hilos cuestan más (`main` +2,9 ms).
+
 ## Siguiente, por orden
 
 1. Optimizar a mano `81118b58` (partículas): ataca la mayor espera identificada de `main`.
