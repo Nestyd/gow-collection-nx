@@ -55,8 +55,6 @@ bool read_target(std::string &host, int &port) {
     for (const std::string &c : cand) {
         f = std::fopen(c.c_str(), "r");
         if (f) { tl("leyendo %s", c.c_str()); vt::logf("telemetria: leyendo %s", c.c_str()); break; }
-        tl("no se abre %s (errno %d)", c.c_str(), errno);
-        vt::logf("telemetria: no se abre %s (errno %d)", c.c_str(), errno);
     }
     if (!f) return false;
     char buf[128] = {};
@@ -110,11 +108,10 @@ bool send_all(int fd, const char *p, size_t n) {
 }
 
 void loop() {
-    tl("hilo iniciado");
-    vt::logf("telemetria: hilo iniciado");
+    // apagada por defecto: sin data/telemetry.txt no escribe ni conecta nada
     std::string host;
     int port = 0;
-    if (!read_target(host, port)) { tl("sin destino valido, termina"); vt::logf("telemetria: sin destino valido, termina"); return; }
+    if (!read_target(host, port)) return;
     vt::logf("telemetria: destino %s:%d", host.c_str(), port);
     { const Result sr = socketInitializeDefault(); tl("socketInitialize rc=0x%x", (unsigned)sr); vt::logf("telemetria: socketInitialize rc=0x%x", (unsigned)sr); }
     const bool clk = R_SUCCEEDED(clkrstInitialize());
