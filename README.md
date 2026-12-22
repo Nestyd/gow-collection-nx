@@ -14,8 +14,9 @@ Pulir el funcionamiento y el rendimiento del port hasta llegar a **60 FPS establ
 pasó de 34,8 FPS de media en la primera medición a 62,7; con VSync activado + Frame rate Máximo, 59,2 FPS y ~1,3 % de
 refrescos repetidos. No son 60 estables y solo se ha medido esa zona.
 
-Las mediciones son de pocas partidas en una sola consola, y el NRO compilado desde este repositorio todavía no se ha
-probado en ella: tómalas como orientación.
+Las mediciones son de pocas partidas en una sola consola: tómalas como orientación. *God of War* compilado desde un clon
+limpio de este repositorio, con los shaders que genera el propio build, se probó en ella 13 minutos (hasta la Hydra), sin
+fallos y con el mismo rendimiento. *God of War II* compila, pero todavía no se ha probado con estos cambios.
 
 | Cambio | Efecto medido |
 |---|---|
@@ -37,7 +38,7 @@ probado en ella: tómalas como orientación.
 
 ## Lo que sigue
 
-Probar en consola el NRO de un clon limpio, medir otras zonas, ampliar el perfil PGO y recortar el coste que queda. Todas
+Medir otras zonas, probar *God of War II*, ampliar el perfil PGO y recortar el coste que queda. Todas
 las mejoras salen solas de `android-base/build.sh`.
 
 ## Uso
