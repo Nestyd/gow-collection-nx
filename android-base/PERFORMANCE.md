@@ -4,8 +4,9 @@ Para no repetir investigaciones. God of War (Vita), Switch portátil, CPU 1020 M
 Hydra en el barco. **Una sola consola y pocas partidas: las cifras orientan, no son exactas.** Entre tandas vecinas
 hay ±5 FPS de ruido por la escena; con este método no se distinguen mejoras de menos de ~2-3 FPS.
 
-Estas medidas se tomaron con binarios del árbol de trabajo. El NRO que sale de este repositorio desde un clon limpio
-**todavía no se ha probado en consola**.
+Estas medidas se tomaron con binarios del árbol de trabajo. El NRO de un clon limpio, con los
+shaders del propio build, se probó después (786 s, hasta la Hydra): 216 s de combate a 63,8 FPS, p99 21,8 ms y 0,27 % de
+fotogramas de más de 25 ms, equivalente a los del árbol de trabajo.
 
 ## Dónde estamos (22-dic)
 
