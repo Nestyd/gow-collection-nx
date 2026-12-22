@@ -64,9 +64,20 @@ límite era `main`. **Sin probar en estas condiciones.**
 Primer A/B con el audio en el 4.º núcleo (barco e Hydra, ~30 s pesados por lado): 54,3 frente a 53,1 FPS.
 Dentro del ruido: no concluye nada.
 
+### 4.º núcleo con `main` ya en presupuesto (22-dic): sin mejora demostrada
+
+| En el 4.º núcleo | FPS normal → movido | segundos pesados por lado |
+|---|---|---|
+| audio | 53,1 → 54,3 | ~30 |
+| `copia dk` | 53,0 → 55,0 | 36 |
+| los dos | 53,8 → 53,1 | 72 / 29 |
+
+Es ruido: no se deja ninguno por defecto. La hipótesis de que el núcleo 2 (19 ms de trabajo) limita los 60
+no se ha confirmado.
+
 ## Siguiente, por orden
 
-1. A/B en vivo: audio o `copia dk` al 4.º núcleo (`set audio_out_thread=3`), sin recompilar.
+1. Repartir el fotograma: ver qué hace `main` en los ~3 ms que no trabaja (planificador, semáforos, mutex, pantalla).
 2. Identificar el ~1,5 ms de espera que no sale de event flags.
 3. Bajar más `main`: imports directos (validándolos) y las funciones calientes (`81118b58`, matrices `8110e65c`).
 4. Medir los picos, no la media: para 60 estables hace falta que el peor 1 % quepa en 16,7 ms.
