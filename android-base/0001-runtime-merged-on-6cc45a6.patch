@@ -8978,6 +8978,24 @@ diff --git a/runtime/arm/arc_runtime.c b/runtime/arm/arc_runtime.c
  #include "arc.h"
  
  uint8_t *arc_mem;
+@@ -31,7 +32,7 @@ void arc_unimpl(arc_ctx *ctx, uint32_t pc) {
+ /* Tabela direta endereço -> função (índice+1 na arc_func_table, 0 = não traduzido), uma entrada a cada 2 bytes
+  * do módulo: montada na primeira chamada indireta. A busca binária abaixo custava ~13 passos com falta de cache
+  * em toda chamada por ponteiro (no celular, ~10% da thread do jogo do GoW2). A chave é conferida inteira. */
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(__aarch64__)
+ #include <stdlib.h>
+ static uint32_t *disp_tab;
+ static uint32_t disp_lo, disp_n;
+@@ -56,7 +57,7 @@ static uint32_t *disp_build(void) {
+ #endif
+ 
+ void arc_dispatch(arc_ctx *ctx, uint32_t target, uint32_t from) {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(__aarch64__)
+   const uint32_t *t = disp_build();
+   if (t) {
+     const uint32_t i = (target - disp_lo) >> 1;
 diff --git a/games/gow/enemy_hp.cpp b/games/gow/enemy_hp.cpp
 --- a/games/gow/enemy_hp.cpp
 +++ b/games/gow/enemy_hp.cpp
