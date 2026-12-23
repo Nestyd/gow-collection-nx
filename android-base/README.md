@@ -70,8 +70,10 @@ Por defecto `build.sh` genera God of War con todas las mejoras medidas (detalle 
 - recompilador con `perf/0001-vitarecomp.patch` y banderas `ARC_SWORD`, `ARC_NEON_INTRIN`, `ARC_LIVE_SYNC`,
   `ARC_DLOCAL` (`ARC_FAST_IMPORT` y `ARC_FPCR_FZDN` quedan apagadas);
 - cuatro funciones reescritas a mano (`perf/arc_hot.c`), encendidas; `perf/redirect.py` las conecta;
-- cambios del runtime (`perf/0002-runtime.patch`): búsqueda del vídeo, cola de copia y audio rápido; en `platform/nx`,
+- cambios del runtime (`perf/0002-runtime.patch`): vídeo HD, límite de 60, texturas bajas, cola de copia y audio rápido; en
+  `platform/nx`,
   `Particle Thread` en el núcleo 2 con prioridad `0x2A`;
+- `perf/bink_hook.py`: el vídeo HD sigue al reproductor del juego desde el primer fotograma (en los dos juegos);
 - el perfil PGO de `perf/profile/` (solo contadores de ejecución, sin código ni datos del juego).
 
 Sin `data/vitart_options.ini` (primera vez), el juego arranca con **VSync activado y Frame rate Máximo**; si ya existe,
@@ -83,7 +85,14 @@ compila con el recompilador original y sin perfil (libc y libfios2 sí llevan la
 
 En vivo, por la telemetría: `opt part=0|1` (partículas), `opt neon=0|1` (matrices y vértices), `opt cola=0|1` (cola de
 copia), `opt audio=0|1`, todas encendidas; `opt render=0|1` (cachés de `Render`, apagadas: sin mejora demostrada) y
-`opt todo=0|1` (todas menos las cachés). ZL + R3 pone una marca.
+`opt todo=0|1` (partículas, NEON, cola y audio). También `opt cine=0|1` (vídeo HD exacto) y `opt ritmo=0|1` (límite de 60 que
+recupera retrasos), encendidas, y `opt nocomp=0|1` (quita el compresor de sonido que añade el port), apagada.
+
+ZL + R3 pone una marca. Cada marca, y cada bajón por debajo de 58,5 FPS, guarda una captura en `logs/captura_*.jpg` y la envía al
+PC (carpeta `capturas` junto al registro). Solo para diagnóstico: `gpu aa=0 up=0 sharp=0 aniso=1 tile=64` cambia ajustes gráficos
+sin guardarlos, `draws` registra los dibujos de un fotograma y guarda sus texturas en la SD (son del juego: no las compartas) y
+`hide 10 14` oculta esos dibujos (`hide` los devuelve). Sin `data/telemetry.txt` nada de esto funciona ni escribe en la SD, salvo
+la captura de una marca.
 
 Pruebas de PC de la cola y del audio (con la imagen ya construida, desde la raíz del repositorio):
 

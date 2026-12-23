@@ -21,6 +21,28 @@ Con **VSync activado + Frame rate Máximo** (menú R + Más) la pantalla marca e
 6899 fotogramas, **59,2 FPS**, ~1,3 % de refrescos repetidos y 87 % de los segundos sin saltos (memoria a 1600 MHz
 en esa partida). No son 60 estables: los segundos malos se concentran en pocos tramos y faltan otras zonas.
 
+## 720p en portátil (23-dic, CPU 1020 / GPU 460 MHz)
+
+Misma pelea del barco, resolución 720p, sin VSync:
+
+| | FPS medios | Fotogramas > 25 ms | p99 |
+|---|---:|---:|---:|
+| FXAA, sin límite | 62,2-64,0 | 5,2 % / 1,5 % (con / sin la búsqueda del vídeo en marcha) | 32,4 / 26,8 ms |
+| **Sin FXAA, límite de 60** (175 s) | **59,1** | **1,0 %** | 25,0 ms |
+
+- Quitar el FXAA baja el paso final a pantalla de 2,2 a 1,0 ms de GPU. GPU total: p95 13,4 ms, máximo 14,2 (medias de 120 fotogramas).
+- **Pendiente:** la cubierta del primer punto de guardado cae a **42 FPS**: 1.115 dibujos por fotograma y `Render` en 19,6 ms. Ahí manda
+  el hilo de dibujo, no la resolución.
+
+## Arreglos del 23-dic
+
+- **Vídeo HD:** se veía ~0,7-1 s del vídeo pequeño porque el port buscaba el `HBINK` en la memoria. Ahora lo da `BinkOpen`
+  (`perf/bink_hook.py`). Un intento anterior con el shader `movie.cfx` no sirvió: el juego nunca lo carga.
+- **Límite de 60:** un fotograma tarde reiniciaba el plazo y el retraso no se recuperaba nunca (57,0 → 59,1 FPS en simulación con
+  tiempos reales). Con VSync desactivado, además, se ignoraba.
+- **Líquido del menú Power Up a franjas:** deko3d coloca las imágenes de 8 líneas o menos con ladrillos de un GOB y las describe con más,
+  así que la GPU leía un GOB ajeno de cada dos. `img_make` pide ahora `DkTileSize_OneGob`. Comprobado contra una PS Vita real.
+
 ## Historia de versiones (momentos pesados, VSync desactivado)
 
 | Versión | FPS media | p10 | `main` ms/fotograma |
