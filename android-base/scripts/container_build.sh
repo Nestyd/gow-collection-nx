@@ -94,9 +94,11 @@ for g in $GAMES; do
     gen recomp_perf $g $g
     python3 -I "$PERF/patch_gow1_dt.py" "$GEN/gow1"
     python3 -I "$PERF/redirect.py" "$GEN/gow1"
+    python3 -I "$PERF/bink_hook.py" "$GEN/gow1"
   else
     gen recomp $g $g
     python3 -P "$D/patches/patch_${g}_dt.py" "$GEN/$g"
+    python3 -I "$PERF/bink_hook.py" "$GEN/$g"
   fi
 done
 
@@ -121,9 +123,9 @@ step "5/7 módulos del juego (PGO: $PGO, LTO: ${LTO:-0})"
 BASE=-O3; if [ "${LTO:-0}" = 1 ]; then BASE="$BASE -flto"; fi
 PERF_MODS="libc libfios2"; OTHER_MODS=
 for g in $GAMES; do if [ $g = gow1 ]; then PERF_MODS="$PERF_MODS gow1"; else OTHER_MODS="$OTHER_MODS $g"; fi; done
-# PGOFLAGS/PGOLINK son del runtime; ARC_HOT_DEFAULT=27 deja encendidos partículas y NEON a mano, cola de copia y audio
-# (bits 1+2+8+16; las cachés de Render, bit 4, quedan apagadas)
-export PGOFLAGS=-DARC_HOT_DEFAULT=27 PGOLINK=
+# PGOFLAGS/PGOLINK son del runtime; ARC_HOT_DEFAULT=219 lo deja todo encendido menos las cachés de Render (bit 4)
+# y "nocomp" (bit 32); la lista de bits está en platform/nx/nx_platform.cpp
+export PGOFLAGS=-DARC_HOT_DEFAULT=219 PGOLINK=
 MOPT=$BASE; MPROF=; OOPT=$BASE
 case $PGO in
   generate) # el perfil se graba con las funciones originales (las versiones a mano apagadas)

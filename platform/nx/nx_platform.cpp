@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <memory>
 #include <mutex>
 #include <map>
@@ -31,6 +32,12 @@ u32 __nx_applet_type = AppletType_Default;
 }
 
 extern "C" int main(int, char **);
+namespace gvk { // gxm_backend.cpp / gxm_dk.cpp
+void set_gfx(uint32_t id, uint32_t v);
+uint32_t gfx(uint32_t id);
+void set_gpu_diag(bool on);
+namespace dk { void dump_draws(); void hide_draws(int a, int b); void set_tile(uint32_t n); uint32_t tile(); }
+}
 namespace nxp {
 namespace {
 std::atomic<bool> g_exit{false};
@@ -259,9 +266,9 @@ bool applet_loop() {
 
 // port-hot: interruptores de las optimizaciones (fuera de todo namespace: enlace C global).
 #ifndef ARC_HOT_DEFAULT
-#define ARC_HOT_DEFAULT 27 // particulas, NEON, cola de copia y audio; caches de Render (4) apagadas
+#define ARC_HOT_DEFAULT 219 // todo encendido menos las caches de Render (4) y nocomp (32)
 #endif
-extern "C" { volatile uint32_t arc_hot_flags = ARC_HOT_DEFAULT; }
+extern "C" { volatile uint32_t arc_hot_flags = ARC_HOT_DEFAULT; volatile uint32_t arc_bink_open = 0; }
 
 // ------------------------------------------------------------------------- threads
 namespace {
@@ -318,19 +325,20 @@ void *thread_entry(void *arg) {
     }
 }
 // Ajuste de hilos sin recompilar (codigo nuestro): data/tuning.txt, una linea por hilo: "nombre=nucleo[,prioridad]"
-// p.ej. "Particle Thread=1" o "audio_out_thread=1,0x28". Sin archivo, o hilo sin linea: el reparto de abajo.
+// p.ej. "Particle Thread=1" o "audio_out_thread=1,0x28". Sin archivo, o hilo sin linea: el reparto original del port.
 struct Tune { int core; int prio; };
 static std::mutex g_live_mutex;
 static std::map<std::string, Tune> g_live;
 static bool g_ignore_file = false;
 static std::string g_tune_state = "archivo";
 
-// Optimizaciones de port-hot, conmutables en vivo ("opt part=0|1", "opt neon=0|1", "opt render=0|1",
-// "opt cola=0|1", "opt audio=0|1"). Bits de arc_hot_flags: 1 = particulas (arc_hot.c), 2 = NEON de matrices y vertices
-// (arc_hot.c), 4 = caches de Render, 8 = cola de copia con un aviso por sueno (gxm_dk.cpp) y sin releer el .ini de
-// controles (input_map.cpp), 16 = audio rapido (hle_ngs.cpp).
-static const struct { const char *name; uint32_t bit; } kHotOpts[] = {{"part", 1u}, {"neon", 2u}, {"render", 4u}, {"cola", 8u}, {"audio", 16u}};
-// "opt nombre=0|1 [nombre=0|1 ...]" ("todo" cambia todas menos las caches de Render). Devuelve false, sin cambiar nada, si algo no se entiende.
+// Optimizaciones conmutables en vivo desde la telemetria ("opt part=0|1", "opt neon=0|1"...). Bits de arc_hot_flags:
+// 1 part = particulas y 2 neon = matrices y vertices (arc_hot.c); 4 render = caches de Render; 8 cola = cola de copia con un
+// aviso por sueno (gxm_dk.cpp) y sin releer el .ini de controles (input_map.cpp); 16 audio = audio rapido (hle_ngs.cpp);
+// 32 nocomp = sin el compresor que el port pone cuando el juego no da parametros (hle_ngs.cpp); 64 cine = video HD con el
+// HBINK exacto de BinkOpen (hle_io.cpp); 128 ritmo = limite de 60 que recupera retrasos y vale sin VSync (hle_sys.cpp).
+static const struct { const char *name; uint32_t bit; } kHotOpts[] = {{"part", 1u}, {"neon", 2u}, {"render", 4u}, {"cola", 8u}, {"audio", 16u}, {"nocomp", 32u}, {"cine", 64u}, {"ritmo", 128u}};
+// "opt nombre=0|1 [nombre=0|1 ...]" ("todo" cambia las tres). Devuelve false, sin cambiar nada, si algo no se entiende.
 static bool hot_opt(const std::string &args) {
     uint32_t f = arc_hot_flags;
     size_t i = 0;
@@ -552,9 +560,38 @@ bool live_tune(const char *cmd) {
         return true;
     }
 #endif
-    // "set nombre=nucleo[,prio]" | "clear" (vuelve al reparto por defecto, ignorando tuning.txt) | "file" (vuelve a tuning.txt)
+    // "set nombre=nucleo[,prio]" | "clear" (vuelve al reparto original del port, ignorando tuning.txt) | "file" (vuelve a tuning.txt)
     std::string s(cmd);
     while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
+    // "gpu aa=0 up=0 sharp=0 aniso=1 tile=64 diag=0": ajustes graficos en vivo, solo para medir (no se guardan)
+    if (s == "draws") { gvk::dk::dump_draws(); return true; } // registra los dibujos de un fotograma
+    if (s.rfind("hide", 0) == 0) { // "hide 10 14" oculta esos dibujos de cada fotograma; "hide" los devuelve
+        int a = -1, b = -1;
+        const int n = std::sscanf(s.c_str() + 4, "%d %d", &a, &b);
+        gvk::dk::hide_draws(a, n == 2 ? b : a);
+        vt::logf("hide %d..%d", a, n == 2 ? b : a);
+        return true;
+    }
+    if (s.rfind("gpu ", 0) == 0) {
+        const char *p = s.c_str() + 4;
+        char k[8];
+        unsigned v;
+        int n = 0;
+        while (std::sscanf(p, " %7[a-z]=%u%n", k, &v, &n) == 2) {
+            const std::string key = k;
+            if (key == "aa") gvk::set_gfx(0, v);
+            else if (key == "up") gvk::set_gfx(1, v);
+            else if (key == "sharp") gvk::set_gfx(2, v);
+            else if (key == "aniso") gvk::set_gfx(3, v);
+            else if (key == "tile") gvk::dk::set_tile(v);
+            else if (key == "diag") gvk::set_gpu_diag(v != 0);
+            else return false;
+            p += n;
+        }
+        vt::logf("gpu: aa=%u up=%u sharp=%u aniso=%u gamma=%u sat=%u vib=%u dither=%u tile=%u", gvk::gfx(0), gvk::gfx(1), gvk::gfx(2),
+                 gvk::gfx(3), gvk::gfx(4), gvk::gfx(5), gvk::gfx(6), gvk::gfx(7), gvk::dk::tile());
+        return true;
+    }
     if (s.rfind("opt ", 0) == 0) {
         if (!hot_opt(s.substr(4))) return false;
         vt::logf("optimizaciones: %s -> %s", s.c_str(), tune_state());
@@ -591,7 +628,51 @@ void note_read(long long off) {
     if (g_reads_n < 8) g_reads[g_reads_n++] = off;
     else g_reads[7] = off;
 }
-void note_mark() { vt::logf("marca %u", ++g_marks); }
+// Captura de la pantalla en el momento de la marca: la hace y la comprime el sistema (caps:sc). logs/captura_<hora>_<marca>.jpg
+static std::mutex g_shot_m;
+static std::string g_shot_name;
+static std::vector<unsigned char> g_shot_jpg;
+bool take_shot(std::string &name, std::vector<unsigned char> &jpg) {
+    const std::lock_guard<std::mutex> lk(g_shot_m);
+    if (g_shot_jpg.empty()) return false;
+    name.swap(g_shot_name), jpg.swap(g_shot_jpg);
+    g_shot_jpg.clear();
+    return true;
+}
+static void mark_shot(unsigned n, int fps) {
+    static std::atomic<bool> busy{false};
+    if (busy.exchange(true)) return;
+    const uint64_t t0 = armGetSystemTick();
+    Result rc = capsscInitialize();
+    if (R_SUCCEEDED(rc)) {
+        std::vector<uint8_t> jpg(0x80000);
+        u64 size = 0;
+        rc = capsscCaptureJpegScreenShot(&size, jpg.data(), jpg.size(), ViLayerStack_Screenshot, 1000000000);
+        capsscExit();
+        if (R_SUCCEEDED(rc) && size && size <= jpg.size()) {
+            const std::time_t now = std::time(nullptr);
+            std::tm tm{};
+            localtime_r(&now, &tm);
+            char p[96];
+            std::snprintf(p, sizeof p, "/logs/captura_%02d%02d_%02d%02d%02d_%s%03u.jpg", tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+                          fps ? "fps" : "", fps ? (unsigned)fps : n);
+            if (std::FILE *f = std::fopen((root_dir() + p).c_str(), "wb")) std::fwrite(jpg.data(), 1, size, f), std::fclose(f);
+            {
+                const std::lock_guard<std::mutex> lk(g_shot_m);
+                g_shot_name = p + 6, g_shot_jpg.assign(jpg.begin(), jpg.begin() + size);
+            }
+            vt::logf("%s %u: captura %s, %llu KB, %.0f ms", fps ? "bajon" : "marca", fps ? (unsigned)fps : n, p, (unsigned long long)size / 1024, armTicksToNs(armGetSystemTick() - t0) / 1e6);
+        }
+    }
+    if (R_FAILED(rc)) vt::logf("marca %u: sin captura (0x%x)", n, (unsigned)rc);
+    busy = false;
+}
+void auto_shot(double fps) { vt::spawn_detached([fps] { mark_shot(0, std::max(1, (int)fps)); }, "captura"); }
+void note_mark() {
+    const unsigned n = ++g_marks;
+    vt::logf("marca %u", n);
+    vt::spawn_detached([n] { mark_shot(n, 0); }, "captura");
+}
 unsigned mark_count() { return g_marks.load(); }
 int recent_reads(long long *out, int max) {
     const std::lock_guard<std::mutex> lk(g_reads_m);
@@ -604,7 +685,7 @@ const char *tune_state() {
     static char buf[96];
     const std::lock_guard<std::mutex> lk(g_live_mutex);
     const uint32_t f = arc_hot_flags;
-    std::snprintf(buf, sizeof buf, "part=%u neon=%u render=%u cola=%u audio=%u; %.44s", f & 1u, (f >> 1) & 1u, (f >> 2) & 1u, (f >> 3) & 1u, (f >> 4) & 1u, g_tune_state.c_str());
+    std::snprintf(buf, sizeof buf, "part=%u neon=%u render=%u cola=%u audio=%u nocomp=%u cine=%u ritmo=%u; %.20s", f & 1u, (f >> 1) & 1u, (f >> 2) & 1u, (f >> 3) & 1u, (f >> 4) & 1u, (f >> 5) & 1u, (f >> 6) & 1u, (f >> 7) & 1u, g_tune_state.c_str());
     return buf;
 }
 unsigned telemetry_threads(unsigned *handles, char names[][24], unsigned max) {

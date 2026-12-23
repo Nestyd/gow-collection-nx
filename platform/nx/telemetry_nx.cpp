@@ -13,6 +13,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <atomic>
 #include <cstdio>
@@ -201,6 +202,19 @@ void loop() {
         const uint32_t fr = g_frames.exchange(0);
         const uint64_t sum = g_ms_sum_us.exchange(0);
         const uint32_t mx = g_ms_max_us.exchange(0);
+        // objetivo: 60 clavados. Cualquier segundo por debajo de 58,5 FPS (la medida oscila sola entre 59,6 y 60,8), sin contar
+        // cargas (parones de mas de 150 ms); una captura por bajon (se rearma tras 2 s a 60), una mas si dura 15 s,
+        // minimo 5 s entre capturas porque sacarla cuesta 70-100 ms del sistema, y 120 por partida
+        {
+            static int hechas = 0, bien = 2, dura = 0;
+            static uint32_t ultima = 0;
+            const double fps = dt > 0 ? fr / dt : 0.0;
+            const bool bajo = fps > 5 && fps < 58.5 && mx < 150000;
+            const bool nuevo = bajo && bien >= 2;
+            dura = bajo ? dura + 1 : 0;
+            if ((nuevo || (dura && dura % 15 == 0)) && hechas < 120 && (!hechas || seq - ultima >= 5)) ultima = seq, hechas++, auto_shot(fps);
+            bien = bajo ? 0 : fps >= 58.5 ? bien + 1 : bien;
+        }
         unsigned hs[48];
         char names[48][24];
         const unsigned n = telemetry_threads(hs, names, 48);
@@ -285,6 +299,29 @@ void loop() {
                 continue;
             }
             if (!out.empty() && !send_all(fd, out.data(), out.size())) { close(fd); fd = -1; continue; }
+        }
+        { // captura pendiente: {"img":"nombre","b64":"..."}; aqui se puede tardar, este hilo solo hace telemetria
+            std::string name;
+            std::vector<unsigned char> jpg;
+            if (take_shot(name, jpg)) {
+                static const char tb[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                std::string m = "{\"img\":\"" + name + "\",\"b64\":\"";
+                m.reserve(m.size() + jpg.size() * 4 / 3 + 16);
+                for (size_t i = 0; i < jpg.size(); i += 3) {
+                    const uint32_t v = jpg[i] << 16 | (i + 1 < jpg.size() ? jpg[i + 1] << 8 : 0) | (i + 2 < jpg.size() ? jpg[i + 2] : 0);
+                    m += tb[v >> 18], m += tb[(v >> 12) & 63];
+                    m += i + 1 < jpg.size() ? tb[(v >> 6) & 63] : '=', m += i + 2 < jpg.size() ? tb[v & 63] : '=';
+                }
+                m += "\"}\n";
+                size_t at = 0;
+                for (int fallos = 0; at < m.size() && fallos < 20;) { // cada envio espera como mucho 300 ms
+                    const ssize_t w = send(fd, m.data() + at, std::min<size_t>(m.size() - at, 16384), 0);
+                    if (w > 0) at += (size_t)w, fallos = 0;
+                    else if (errno == EAGAIN || errno == EWOULDBLOCK) fallos++;
+                    else break;
+                }
+                if (at < m.size()) { close(fd); fd = -1; continue; }
+            }
         }
         if (!send_all(fd, line, (size_t)o)) { tl("send fallo (errno %d)", errno); close(fd); fd = -1; }
         else {

@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 extern "C" {
 #include "arc_abi.h"
@@ -22,6 +23,8 @@ const char *tune_state();
 void note_read(long long off); // ultima leitura do psarc (a zona do jogo sai do indice no PC)
 void note_mark();              // marca manual (ZL + R3)
 unsigned mark_count();
+void auto_shot(double fps);     // captura sin marca (bajon de FPS detectado por la telemetria)
+bool take_shot(std::string &name, std::vector<unsigned char> &jpg); // captura pendiente de enviar al PC
 int recent_reads(long long *out, int max); // as leituras desde a ultima chamada
 void telemetry_log(const char *line); // copia cada linha do log para o PC
 unsigned telemetry_threads(unsigned *handles, char names[][24], unsigned max); // threads conhecidas
